@@ -22,6 +22,7 @@ debug.log
 /.claude/
 /server/
 /scripts/
+/wasm/
 /debug/
 /test/
 .edaignore
