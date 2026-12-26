@@ -44,6 +44,12 @@ Web Worker  src/worker/planning-worker.ts（构建期内联为 IIFE 字符串）
 决定 RRouter 内部用 TS 还是外部 WASM 求解内核。与界面上的「布线引擎选择」
 （RRouter / JRouter / HRouter，管的是「**谁来布**」）是不同层次，别混。
 
+WASM 求解内核的注入点在 `visibility-router.ts` 的 `solveMulti()` 内部
+（`setPathSolver`）：上游管道/走廊裁剪与下游净距复验仍留 TS，外部求解器只替换
+「切点图 + Dijkstra + 渲染」。寻路与拉紧的阶段 2/3 自动复用同一注入点。
+ABI 契约：`docs/WASM-SOLVER-ABI.md`；产物：`dist/rb-solver.wasm`（经
+`eda.sys_FileSystem.getExtensionFile` 读取，主线程 → postMessage → Worker）。
+
 ---
 
 ## 核心不变量（改代码前必读）
@@ -79,7 +85,10 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 
 ## 测试
 
-- `test/` 下 **10 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
+- `test/` 下 **14 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
+  WASM 相关：`wasm-abi-test.ts`（blob 编解码）、`wasm-solver-test.ts`（假模块注入）、
+  `routing-solver-hook-test.ts`（注入点 + 失败回退）、`routing-wasm-parity-test.ts`
+  （TS↔WASM 对拍；无 `wasm/rb-solver.wasm` 产物时整体跳过）。
 - `test/tighten-eda-fake.ts`、`test/tighten-fixtures.ts` 是辅助模块，不是测试。
 - 命名对应关系：`routing-vis-test.ts` → 可视图，`routing-grid-test.ts` → 网格，
   `routing-negotiated-test.ts` → 协商网格，`routing-index-test.ts` → 空间索引，
