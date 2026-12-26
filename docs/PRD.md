@@ -82,7 +82,7 @@
 
 ## 5. 部署与构建
 
-- 构建：`npm run build`（bump-version → esbuild → package）→ `build/dist/*.eext` → EDA 手动导入。
+- 构建：`npm run build`（build:wasm → esbuild → package，不改版本号）→ `build/dist/*.eext` → EDA 手动导入；测试包用 `npm run build:dev`（版本号追加 `-月日时分`）。
 - `.edaignore` 控制包内容（src/build/config/case/tmp/server/debug/scripts 等开发文件全部排除）。
 
 ## 6. 离线测试工具链（scripts/，2026-10-23 新增）

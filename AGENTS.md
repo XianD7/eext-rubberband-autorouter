@@ -6,8 +6,9 @@
 ## 这是什么
 
 嘉立创 EDA 专业版扩展：PCB 自动布线 + 拉紧已有布线。纯 TypeScript，零外部服务。
-当前版本 `0.0.203`（`package.json` / `extension.json` / `package-lock.json` 三处一致，
-`npm run build` 会自动 bump）。
+当前版本见 `extension.json` 的 `version`：`npm run build` **不改版本号**（正式发布人工改）；
+测试包用 `npm run build:dev`，版本号自动追加 `-月日时分`（`-MMDDHHmm`，如 `0.1.0-12262355`），
+在打包时内存替换包内 `extension.json` / `dist/index.js` / iframe 占位符 / 文件名。
 
 **两条互相独立的产品能力**（不同菜单、不同 Worker 消息类型、两套代码路径）：
 
@@ -87,7 +88,8 @@ WASM 源码在 `wasm/`（MoonBit 工程，wasm-linear-memory 后端；`moon.pkg`
 ```bash
 npm install
 npm run watch     # 监听构建
-npm run build     # bump 版本 + build:wasm + esbuild + 打包 .eext
+npm run build     # build:wasm + esbuild + 打包 .eext（不改版本号）
+npm run build:dev # 测试打包：版本号追加 -月日时分
 npm run build:wasm # 编译 wasm/ 下的 MoonBit 求解器 → wasm/rb-solver.wasm + dist/（无 moon 则跳过）
 npm run package   # 只打包
 npm test          # 串行跑 test/ 下全部 *-test.ts

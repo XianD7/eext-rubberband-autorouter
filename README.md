@@ -280,7 +280,8 @@ eext-rubberband-autorouter/
 ```bash
 npm install        # 安装依赖
 npm run watch      # 开发模式（监听文件变化）
-npm run build      # 构建（自动递增补丁版本号）+ 打包
+npm run build      # 构建 + 打包（不改版本号）
+npm run build:dev  # 测试打包（版本号追加 -月日时分）
 npm run package    # 仅打包 .eext
 ```
 
@@ -298,7 +299,7 @@ npm run package    # 仅打包 .eext
 
 ## 版本与提交规范
 
-- 语义化版本（SemVer）；`npm run build` 自动递增补丁号
+- 语义化版本（SemVer）；正式发布手动修改 `extension.json` 的 `version`，`npm run build` 不改版本号；测试包用 `npm run build:dev`，版本号自动追加 `-月日时分`（如 `0.1.0-12262355`）
 - 提交信息：`feat: 描述` / `fix: 描述` / `docs: 描述` / `refactor: 描述`
 - 引擎隔离原则：RRouter 的引擎管线与 J/H 的委托后处理相互独立；
   拉紧/圆润通过 `postProcessImportedNets` 适配三引擎数据
@@ -419,11 +420,12 @@ A: Fully local (no external service), pure JavaScript, topological rubberband al
 ```bash
 npm install
 npm run watch     # dev, watch mode
-npm run build     # build + bump patch version + package
+npm run build     # build + package (keeps version)
+npm run build:dev # dev build (version gets -MMDDHHmm suffix)
 npm run package   # package .eext only
 ```
 
-**Conventions**: SemVer (patch auto-bumped on build); commit prefixes `feat:` / `fix:` / `docs:` / `refactor:`; engine isolation — the RRouter pipeline and the J/H delegate pipeline stay independent, sharing only `postProcessImportedNets` for geometry post-processing.
+**Conventions**: SemVer (bump manually for release; `npm run build:dev` appends `-MMDDHHmm`); commit prefixes `feat:` / `fix:` / `docs:` / `refactor:`; engine isolation — the RRouter pipeline and the J/H delegate pipeline stay independent, sharing only `postProcessImportedNets` for geometry post-processing.
 
 ---
 

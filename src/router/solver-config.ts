@@ -29,4 +29,4 @@ export const RROUTER_SOLVER: RRouterSolverKind = 'wasm';
  * - 过渡期（TS 实现还在）为 true：WASM 出问题不会中断布线
  * - TS 实现删除后，本开关与回退分支一并删除（否则编译不过）
  */
-export const WASM_FALLBACK_TO_TS = true;
+export const WASM_FALLBACK_TO_TS = false;
