@@ -198,9 +198,9 @@
 	}
 	.log::-webkit-scrollbar { width: 8px; }
 	.log::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 999px; }
-	.line { display: flex; gap: 9px; padding: 1px 0; animation: fadeIn 0.18s ease; }
+	.line { padding: 1px 0; animation: fadeIn 0.18s ease; }
 	@keyframes fadeIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
-	.line .t { color: #64748b; flex: none; }
+	.line .t { color: #64748b; margin-right: 9px; }
 	.line .m { white-space: pre-wrap; word-break: break-word; }
 	.line.info .m { color: #cbd5e1; }
 	.line.success .m { color: #34d399; }
@@ -529,9 +529,7 @@
 					startedAt = data.startedAt || Date.now();
 					startTimer();
 					$('timer').textContent = elapsedText();
-					$('log').innerHTML = '';
-					logCount = 0;
-					$('logCount').textContent = '0 条';
+					// 日志持续追加，不清空上一轮/上一阶段的输出（用户要求；上限 3000 行仍保留）
 					setStats(data.stats || {});
 					if (data.options) {
 						var o = data.options;

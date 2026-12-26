@@ -1120,11 +1120,29 @@ export class TopologicalRouter {
 		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
 		this.startedAt = Date.now();
 		this.currentOptions = options;
-		this.worker = null;
+		// 注意：不要在这里清 this.worker —— 常驻 Worker 跨重跑复用（见 acquireWorker）；
+		// 误清会让每次重跑都新建 Worker 并重新握手 wasm。
 		this.engine = null;
 		this.forceFinish = null;
 
 		try {
+			// 提前握手常驻 Worker 的 WASM 求解器：让进度窗内核状态条在 1s 内确定
+			//（原先要等读完 DRC/焊盘/静态障碍后才握手，状态条长时间停在「检测中…」）。
+			if (RROUTER_SOLVER !== 'wasm') {
+				this.onLog?.('求解内核：TS（编译期开关）', 'info');
+			} else {
+				// 提前握手常驻 Worker 的 WASM 求解器：让进度窗内核状态条在 1s 内确定
+				//（原先要等读完 DRC/焊盘/静态障碍后才握手，状态条长时间停在「检测中…」）。
+				const earlyWorker = this.acquireWorker();
+				if (earlyWorker) {
+					const reused = this.wasmWorker === earlyWorker;
+					const ok = await this.tryInitWasm(earlyWorker);
+					if (reused && ok) {
+						// 复用已握手的 Worker 时 tryInitWasm 不会打日志，这里补一条状态让状态条立即更新
+						this.onLog?.('[WASM] 求解内核：已加载启用（复用常驻 Worker）', 'info');
+					}
+				}
+			}
 			// 重新布线：先清理上一轮由本扩展写入画布的图元。否则旧走线会在本轮
 			// 被 collectStaticObstacles 当成静态障碍，迫使新走线绕行甚至叠画。
 			if (this.netPrimIds.size || this.touchedNets.size) {
@@ -1542,9 +1560,7 @@ export class TopologicalRouter {
 				message: options.livePreview ? '正在规划并实时写入走线...' : '正在规划走线...',
 			});
 
-			if (RROUTER_SOLVER !== 'wasm') {
-				this.onLog?.('求解内核：TS（编译期开关）', 'info');
-			}
+			// 求解内核状态日志已在 route 开头发出（让进度窗状态条第一时间确定）
 			const worker = this.acquireWorker();
 			let result: PlanningResult;
 			if (worker) {
