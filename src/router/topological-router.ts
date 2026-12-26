@@ -289,6 +289,8 @@ export class TopologicalRouter {
 	/** 本轮生效的 DRC（含网络线宽/过孔规则）；writeNet 按网络取线宽 */
 	private routeDrc: DRCRules | null = null;
 	private wasmWorker: Worker | null = null;
+	/** 主线程 IO 耗时明细（route 开头清零，结束打一条 [耗时] 汇总） */
+	private ioTiming = { drcMs: 0, padMs: 0, clearMs: 0, staticMs: 0, planMs: 0, flushMs: 0, writeMs: 0, createMs: 0, deleteMs: 0, purgeMs: 0, finalizeMs: 0, reconcileMs: 0, writes: 0, prims: 0, finalRewrites: 0, finalSkips: 0 };
 	private engine: PlanningEngine | null = null;
 	private forceFinish: (() => void) | null = null;
 	private cancelTimer: ReturnType<typeof setTimeout> | null = null;
@@ -378,8 +380,10 @@ export class TopologicalRouter {
 			this.onProgress?.({ stage: '读取规则', percentage: 5, message: '正在读取 DRC 规则与画布几何...' });
 			// 用板子真实规则；每段回写用其真实线宽（见 splitRunByWidth），不再强制 10mil
 			const drc = await fetchDRCRules(this.onLog);
+			const _tp0 = Date.now();
 			await this.cachePadShapes();
 			const { padMap, allPads } = await this.collectPads();
+			this.ioTiming.padMs += Date.now() - _tp0;
 			if (!padMap.size) throw new Error('当前 PCB 没有网络');
 
 			const lines = (await eda.pcb_PrimitiveLine.getAll()) ?? [];
@@ -1121,6 +1125,7 @@ export class TopologicalRouter {
 		// 主线程回退路径（无 Worker 环境）同样遵守回退策略：WASM 模式禁回退时不静默走 TS
 		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
 		this.startedAt = Date.now();
+		this.ioTiming = { drcMs: 0, padMs: 0, clearMs: 0, staticMs: 0, planMs: 0, flushMs: 0, writeMs: 0, createMs: 0, deleteMs: 0, purgeMs: 0, finalizeMs: 0, reconcileMs: 0, writes: 0, prims: 0, finalRewrites: 0, finalSkips: 0 };
 		this.currentOptions = options;
 		// 注意：不要在这里清 this.worker —— 常驻 Worker 跨重跑复用（见 acquireWorker）；
 		// 误清会让每次重跑都新建 Worker 并重新握手 wasm。
@@ -1170,7 +1175,9 @@ export class TopologicalRouter {
 			this.totalNets = 0;
 
 			this.onProgress?.({ stage: '读取规则', percentage: 3, message: '正在读取 DRC 间距规则...' });
+			const _td0 = Date.now();
 			const drcBase = await fetchDRCRules(this.onLog);
+			this.ioTiming.drcMs += Date.now() - _td0;
 			const drc = applyRouterOptionsToDRC(drcBase, options);
 			this.routeDrc = drc;
 
@@ -1507,7 +1514,9 @@ export class TopologicalRouter {
 			if (options.clearExistingTraces !== false) {
 				this.onProgress?.({ stage: '清理旧走线', percentage: 12, message: '正在清理待布网络的既有走线...' });
 				try {
+					const _tc0 = Date.now();
 					const purged = await this.purgeNetsBatch(new Set(networks.map(n => n.name)));
+					this.ioTiming.clearMs += Date.now() - _tc0;
 					if (purged.prims > 0) {
 						this.onLog?.(`已清理 ${purged.nets} 个网络的 ${purged.prims} 段既有走线（重新布线）`, 'info');
 					}
@@ -1515,7 +1524,9 @@ export class TopologicalRouter {
 			}
 
 			this.onProgress?.({ stage: '构建障碍', percentage: 15, message: '正在构建障碍物...' });
+			const _ts0 = Date.now();
 			const staticObstacles = await this.collectStaticObstacles(drc);
+			this.ioTiming.staticMs += Date.now() - _ts0;
 			this.totalNets = networks.length;
 			// 飞线布通率的分母：参与布线的焊盘总数（排除网络不计）
 			this.totalPads = networks.reduce((sum, n) => sum + n.pads.length, 0);
@@ -1566,6 +1577,7 @@ export class TopologicalRouter {
 			// 求解内核状态日志已在 route 开头发出（让进度窗状态条第一时间确定）
 			const worker = this.acquireWorker();
 			let result: PlanningResult;
+			const _tpl0 = Date.now();
 			if (worker) {
 				this.onLog?.('规划引擎：Web Worker（主线程不参与计算）', 'info');
 				await this.tryInitWasm(worker);
@@ -1583,8 +1595,12 @@ export class TopologicalRouter {
 				result = await this.planOnMainThread(input);
 			}
 
+			this.ioTiming.planMs += Date.now() - _tpl0;
+
 			// 等待所有实时写入完成
+			const _tfl0 = Date.now();
 			await this.applyIdle();
+			this.ioTiming.flushMs += Date.now() - _tfl0;
 
 			// 最终对账：完全失败的网不得残留图元；部分连通的网要保留已布走线
 			// （否则一条连接失败会把整网其它已布好的线段一并删掉）。
@@ -1632,18 +1648,34 @@ export class TopologicalRouter {
 					...finalPrims.keys(), ...finalVias.keys(),
 					...this.touchedNets, ...this.netPrimIds.keys(),
 				]);
-				const purgedTotal = await this.purgeManagedNets(managed);
-				if (purgedTotal) this.onLog?.(`收尾：一次性清理 ${purgedTotal} 个图元`, 'info');
-				// 记录已清空：writeNet 内部的 deleteNet 会因此直接返回，
-				// 不再触发按网名的全文档扫描
-				this.netPrimIds.clear();
-				this.touchedNets.clear();
+				// 增量收尾：livePreview 节拍已经按终态写过的网（几何签名完全一致）
+				// 不再「全板 purge + 全板重写」——逐图元 create/delete 是主线程最大的
+				// IO 开销，全板重写等于把写入再翻倍。只清理签名不一致 / 失败空网并
+				// 重写；画布核对仍会兜底数量不符。
+				const _finT = Date.now();
+				const keep = new Set<string>();
 				for (const name of managed) {
 					const prims = finalPrims.get(name) ?? [];
 					const vias = finalVias.get(name) ?? [];
 					if (!prims.length) continue;
+					if (this.netWrittenSig.get(name) === this.netSig(mergePrims(prims), vias)) keep.add(name);
+				}
+				const toPurge = new Set<string>([...managed].filter((n) => !keep.has(n)));
+				const purgedTotal = await this.purgeManagedNets(toPurge);
+				if (purgedTotal) this.onLog?.(`收尾：一次性清理 ${purgedTotal} 个图元`, 'info');
+				// 被清理的网从 ID 记录里移除：writeNet 内部的 deleteNet 会因此直接返回，
+				// 不再触发按网名的全文档扫描；keep 网保留记录供后续重跑清理
+				for (const n of toPurge) { this.netPrimIds.delete(n); this.touchedNets.delete(n); }
+				for (const name of managed) {
+					if (keep.has(name)) continue;
+					const prims = finalPrims.get(name) ?? [];
+					const vias = finalVias.get(name) ?? [];
+					if (!prims.length) continue;
+					this.ioTiming.finalRewrites++;
 					await this.writeNet(name, prims, vias, true);
 				}
+				this.ioTiming.finalSkips = keep.size;
+				this.ioTiming.finalizeMs = Date.now() - _finT;
 				// 关键：清空 pendingPlanned。它保存的是消息历史（终局修复之前
 				// 的几何），下面的 flushPending 若无脑重写，会把刚写好的终态
 				// 覆盖回旧几何 —— 这正是「引擎已去重、画布仍残留违规过孔」的元凶。
@@ -1666,7 +1698,15 @@ export class TopologicalRouter {
 			// EDA DRC 照样报 Track to Via）。这里按终态扫描一次，删掉多余的，
 			// 数量不符的整网重写。预览关闭同样核对（见上方收尾对账注释）。
 			if (!this.shouldCancel) {
+				const _recT = Date.now();
 				await this.reconcileCanvas(result);
+				this.ioTiming.reconcileMs += Date.now() - _recT;
+				const io = this.ioTiming;
+				const s2 = (ms: number) => (ms / 1000).toFixed(1) + 's';
+				this.onLog?.(
+					`[耗时] 主线程：规则 ${s2(io.drcMs)}，焊盘 ${s2(io.padMs)}，清旧走线 ${s2(io.clearMs)}，静态障碍 ${s2(io.staticMs)}，规划等待 ${s2(io.planMs)}，写入 ${io.writes} 次/${io.prims} 图元 ${s2(io.writeMs)}（建图元 ${s2(io.createMs)}，删旧/按网扫描 ${s2(io.deleteMs)}），收尾清理重写 ${s2(io.finalizeMs)}（重写 ${io.finalRewrites} 网，跳过 ${io.finalSkips} 网），排空等待 ${s2(io.flushMs)}，画布核对 ${s2(io.reconcileMs)}`,
+					'info',
+				);
 			}
 
 			// 混合模式：引擎失败网委托内置自动布线器（BETA API）。内置路由器
@@ -2066,14 +2106,16 @@ export class TopologicalRouter {
 
 	/** 删除某网络已写入画布的全部图元（ID 批量删除 + 按网络扫描兜底） */
 	private async deleteNet(name: string): Promise<void> {
+		const _dT = Date.now();
 		const rec = this.netPrimIds.get(name);
 		this.netPrimIds.delete(name);
+		this.netWrittenSig.delete(name);
 		if (rec) {
 			if (rec.lines.length) await this.deleteExisting('pcb_PrimitiveLine', rec.lines);
 			if (rec.arcs.length) await this.deleteExisting('pcb_PrimitiveArc', rec.arcs);
 			if (rec.vias.length) await this.deleteExisting('pcb_PrimitiveVia', rec.vias);
 		}
-		if (!rec && !this.touchedNets.has(name)) return;
+		if (!rec && !this.touchedNets.has(name)) { this.ioTiming.deleteMs += Date.now() - _dT; return; }
 
 		// EDA 的批量删除偶发只生效一部分；按网络名再扫描清理，避免残留走线
 		const leftover = await this.purgeNetFromDocument(name);
@@ -2081,6 +2123,7 @@ export class TopologicalRouter {
 			this.onLog?.(`已清理网络 ${name} 的 ${leftover} 个残留图元`, 'info');
 		}
 		this.touchedNets.delete(name);
+		this.ioTiming.deleteMs += Date.now() - _dT;
 	}
 
 	/**
@@ -2258,7 +2301,9 @@ export class TopologicalRouter {
 
 	/** 写入一个网络的图元（先删除旧图元，再按链式顺序接续创建） */
 	private async writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
+		const _wT = Date.now();
 		await this.deleteNet(name);
+		this.ioTiming.writeMs += Date.now() - _wT;
 		if (this.currentOptions?.livePreview === false && !force) return;
 
 		// 线宽按网络从设计规则取（网络规则 Track 字段）；无规则网用参数窗默认线宽
@@ -2280,6 +2325,7 @@ export class TopologicalRouter {
 		};
 
 		// 先建过孔再建走线：EDA 不会把已存在的走线自动连接到后创建的过孔
+		const _cT = Date.now();
 		for (const via of vias) {
 			try {
 				const created = await retryCreate(() => eda.pcb_PrimitiveVia.create(via.net, via.x, via.y, via.hole, via.dia));
@@ -2349,6 +2395,11 @@ export class TopologicalRouter {
 			if ((++count & 31) === 0) await breathe();
 		}
 
+		const _createMs = Date.now() - _cT;
+		this.ioTiming.createMs += _createMs;
+		this.ioTiming.writeMs += Date.now() - _wT - _createMs;
+		this.ioTiming.writes++;
+		this.ioTiming.prims += written + rec.vias.length;
 		this.netGeom.set(name, { segments: written, vias: rec.vias.length });
 		this.netWrittenSig.set(name, this.netSig(prims, vias));
 		if (rec.lines.length || rec.arcs.length || rec.vias.length) this.touchedNets.add(name);
