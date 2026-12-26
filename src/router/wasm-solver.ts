@@ -26,7 +26,7 @@ export interface WasmSolverHandle {
 	/** 求解一次；返回 ok=false 表示无解或内部失败（调用方回退 TS 实现） */
 	solve(req: PathSolveRequest): Promise<CandidateRouteResult>;
 	/** 统计（诊断用） */
-	stats(): { calls: number; failures: number };
+	stats(): { calls: number; failures: number; noPath: number; totalMs: number };
 }
 
 /** WASM 侧必须导出的函数 */
@@ -127,24 +127,36 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	}
 	// 握手 3（可选）：模块自检
 	const selfTest = (ex as any).rb_self_test;
+	let selfTested = false;
 	if (typeof selfTest === 'function') {
 		try {
 			if (selfTest.call(ex) !== 1) {
 				console.warn('[WASM] 模块自检未通过，回退 TS 求解器');
 				return null;
 			}
+			selfTested = true;
 		} catch (err) {
 			console.warn('[WASM] 模块自检抛异常，回退 TS 求解器:', err);
 			return null;
 		}
 	}
 
+	// 就绪日志：一眼能确认模块已被采用（用户排查「到底走没走 WASM」看这一行）
+	console.log(
+		`[WASM] 求解器就绪 ✅ ABI v${ver}，输入缓冲 ${Math.round(inCap / 1024)}KB，输出缓冲 ${Math.round(outCap / 1024)}KB` +
+		(selfTested ? '，自检通过' : '（模块未导出 rb_self_test，跳过自检）'),
+	);
+
 	let calls = 0;
 	let failures = 0;
+	let noPath = 0;
+	let totalMs = 0;
+	let loggedFirst = false;
 
 	return {
 		async solve(req: PathSolveRequest): Promise<CandidateRouteResult> {
 			try {
+				const t0 = Date.now();
 				const circles = toSolveCircles(req.obstacles, req.net);
 				const blob = packSolveRequest({
 					src: req.srcCands.map((c: RouteEndpoint) => ({ x: c.x, y: c.y, cost: c.cost })),
@@ -163,14 +175,31 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				// 每次重新取视图：memory.grow 会 detach 旧 buffer
 				new Uint8Array(e.memory.buffer, inPtr, blob.byteLength).set(blob);
 				const outLen = e.rb_solve();
+				const dt = Date.now() - t0;
 				calls++;
-				if (!outLen) { failures++; return { ok: false, prims: [] }; }
+				totalMs += dt;
+				if (!outLen) {
+					// 0 = 无解或输入非法；调用方会回退 TS 实现。
+					// TS 与 WASM 逐位一致时正常输入不应走到这里，首次出现要显眼报出来。
+					failures++;
+					noPath++;
+					if (noPath === 1) {
+						console.warn(`[WASM] rb_solve 返回 0（无解或输入非法），回退 TS 求解器（首个：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length} ${dt}ms）`);
+					}
+					return { ok: false, prims: [] };
+				}
 				const outPtr = e.rb_out_ptr();
 				if (outLen > e.rb_out_cap()) { failures++; return { ok: false, prims: [] }; }
 				// slice() 复制出来：输出缓冲会被下一次求解覆盖
 				const raw = new Uint8Array(e.memory.buffer, outPtr, outLen).slice();
 				const res: SolveResult = unpackSolveResult(raw);
 				if (!res.ok) { failures++; return { ok: false, prims: [] }; }
+				if (!loggedFirst) {
+					loggedFirst = true;
+					console.log(`[WASM] 首个求解由 WASM 完成 ✅ 耗时 ${dt}ms，图元 ${res.prims.length}（请求：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length}）`);
+				} else if (calls % 200 === 0) {
+					console.log(`[WASM] 累计求解 ${calls} 次，失败 ${failures}，累计 ${totalMs}ms（平均 ${(totalMs / calls).toFixed(1)}ms/次）`);
+				}
 				return {
 					ok: true,
 					prims: res.prims.map((p) =>
@@ -187,7 +216,7 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				return { ok: false, prims: [] };
 			}
 		},
-		stats: () => ({ calls, failures }),
+		stats: () => ({ calls, failures, noPath, totalMs }),
 	};
 }
 

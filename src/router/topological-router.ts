@@ -85,6 +85,9 @@ async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array 
 	}
 }
 
+/** 开关为 ts 时的 console 提示只打一次（plan/tighten 各建一个 Worker，会调两次 tryInitWasm） */
+let wasmTsLogged = false;
+
 function primitiveIdOf(created: unknown): string {
 	const c = created as any;
 	try {
@@ -1619,44 +1622,57 @@ export class TopologicalRouter {
 	 * 返回是否成功加载 —— 失败不影响后续流程（Worker 走 TS 求解器）。
 	 */
 	private async tryInitWasm(worker: Worker): Promise<boolean> {
-		if (RROUTER_SOLVER !== 'wasm') return false;
+		if (RROUTER_SOLVER !== 'wasm') {
+			if (!wasmTsLogged) {
+				wasmTsLogged = true;
+				console.log('[WASM] 主线程：编译期开关 RROUTER_SOLVER=ts —— 使用内置 TS 求解器');
+			}
+			return false;
+		}
 		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
 		if (!bytes) {
+			console.warn('[WASM] 主线程：读不到 dist/rb-solver.wasm，回退 TS 求解器');
 			this.onLog?.('WASM 求解内核：读不到 dist/rb-solver.wasm，回退 TS 求解器', 'warn');
 			return false;
 		}
-		const ready = await this.initWasmInWorker(worker, bytes);
-		this.onLog?.(ready
-			? 'WASM 求解内核：已加载'
-			: 'WASM 求解内核：加载失败，回退 TS 求解器', ready ? 'info' : 'warn');
-		return ready;
+		const res = await this.initWasmInWorker(worker, bytes);
+		if (res.ok) {
+			console.log(`[WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
+		} else {
+			console.warn(`[WASM] 主线程：WASM 求解内核加载失败，回退 TS 求解器 —— ${res.error ?? '未知原因'}`);
+		}
+		this.onLog?.(res.ok
+			? 'WASM 求解内核：已加载启用（后续求解由 WASM 执行）'
+			: `WASM 求解内核：加载失败，回退 TS 求解器（${res.error ?? '未知原因'}）`,
+			res.ok ? 'info' : 'warn');
+		return res.ok;
 	}
 
 	/**
 	 * 给 Worker 送 .wasm 字节并等待 ack。
 	 * 超时 15s（实例化正常在毫秒级；超时说明模块有问题，不能拖住布线）。
 	 */
-	private initWasmInWorker(worker: Worker, bytes: Uint8Array): Promise<boolean> {
-		return new Promise<boolean>((resolve) => {
+	private initWasmInWorker(worker: Worker, bytes: Uint8Array): Promise<{ ok: boolean; error?: string }> {
+		return new Promise<{ ok: boolean; error?: string }>((resolve) => {
 			let settled = false;
-			const finish = (ok: boolean): void => {
+			const finish = (ok: boolean, error?: string): void => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
 				worker.onmessage = null;
 				worker.onerror = null;
-				resolve(ok);
+				resolve({ ok, error });
 			};
-			const timer = setTimeout(() => finish(false), 15000);
+			const timer = setTimeout(() => finish(false, '等待 Worker wasm-ready 超时（15s）'), 15000);
 			worker.onmessage = (ev: MessageEvent) => {
-				if (ev.data?.type === 'wasm-ready') finish(!!ev.data.ok);
+				if (ev.data?.type === 'wasm-ready') finish(!!ev.data.ok, ev.data.error);
 			};
-			worker.onerror = () => finish(false);
+			worker.onerror = (ev) => finish(false, `Worker 错误：${(ev as ErrorEvent)?.message ?? '未知'}`);
 			try {
 				// transfer 字节所有权：避免主线程再持有这份 .wasm
 				worker.postMessage({ type: 'init-wasm', bytes: bytes.buffer }, [bytes.buffer]);
-			} catch {
-				finish(false);
+			} catch (err) {
+				finish(false, 'postMessage 失败：' + (err instanceof Error ? err.message : String(err)));
 			}
 		});
 	}

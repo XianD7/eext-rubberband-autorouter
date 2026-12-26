@@ -75,24 +75,26 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 				// 编译期开关选了 TS：收到 wasm 字节也不启用（防止手工/遗留消息误开）
 				wasmSolver = null;
 				setPathSolver(null);
+				console.log('[WASM] Worker：编译期开关 RROUTER_SOLVER=ts，未启用 WASM 求解器');
 				ctx.postMessage({ type: 'wasm-ready', ok: false, error: '编译期开关为 ts，未启用 WASM 求解器' });
 				return;
 			}
 			wasmSolver = await instantiateWasmSolver(new Uint8Array(msg.bytes));
 			if (wasmSolver) {
 				setPathSolver((req) => wasmSolver!.solve(req), { allowFallback: WASM_FALLBACK_TO_TS });
+				console.log('[WASM] Worker：WASM 求解内核已注册到 solveMulti 注入点 ✅（回退 TS 允许=' + WASM_FALLBACK_TO_TS + '）');
 				ctx.postMessage({ type: 'wasm-ready', ok: true });
 			} else {
 				setPathSolver(null);
+				console.warn('[WASM] Worker：WASM 模块加载失败，回退 TS 求解器');
 				ctx.postMessage({ type: 'wasm-ready', ok: false, error: 'WASM 模块加载失败（缺导出或实例化异常）' });
 			}
 		} catch (err) {
 			wasmSolver = null;
 			setPathSolver(null);
-			ctx.postMessage({
-				type: 'wasm-ready', ok: false,
-				error: err instanceof Error ? err.message : String(err),
-			});
+			const errMsg = err instanceof Error ? err.message : String(err);
+			console.warn('[WASM] Worker：WASM 初始化异常，回退 TS 求解器：' + errMsg);
+			ctx.postMessage({ type: 'wasm-ready', ok: false, error: errMsg });
 		}
 		return;
 	}
