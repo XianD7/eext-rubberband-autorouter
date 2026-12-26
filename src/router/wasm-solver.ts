@@ -223,7 +223,9 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 /** 从字节实例化 WASM 模块并创建求解器；失败返回 null */
 export async function instantiateWasmSolver(bytes: Uint8Array): Promise<WasmSolverHandle | null> {
 	try {
-		const { instance } = await WebAssembly.instantiate(bytes.buffer as ArrayBuffer);
+		// 经 globalThis 取 WebAssembly：EDA 扩展 sandbox 会遮蔽部分裸全局标识符
+		const WA: typeof WebAssembly = (globalThis as any).WebAssembly ?? WebAssembly;
+		const { instance } = await WA.instantiate(bytes.buffer as ArrayBuffer);
 		return await createWasmSolver(instance);
 	} catch (err) {
 		console.warn('[RRouter] [WASM] 实例化失败，回退 TS 求解器:', err);

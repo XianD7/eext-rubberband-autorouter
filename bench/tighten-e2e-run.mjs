@@ -654,6 +654,12 @@ async function main() {
 		const bundle = path.join(RUN_DIR, 'bundle.mjs');
 		await buildBundle(bundle);
 		log(`bundle built: ${bundle} (${(fs.statSync(bundle).size / 1e6).toFixed(2)} MB)`);
+		// readFileFromFileSystem 只允许读已打开工程目录内：把 bundle / wasm 副本放进 board/
+		const bundleClient = path.join(boardDir, '_e2e_bundle.mjs');
+		fs.copyFileSync(bundle, bundleClient);
+		const wasmSrc = process.env.RB_E2E_WASM || path.join(ROOT, 'dist', 'rb-solver.wasm');
+		const wasmClient = fs.existsSync(wasmSrc) ? path.join(boardDir, '_e2e_rb_solver.wasm') : null;
+		if (wasmClient) fs.copyFileSync(wasmSrc, wasmClient);
 
 		const st = cli(['start'], 200000);
 		const doc = cli(['status'], 60000);
@@ -665,7 +671,7 @@ async function main() {
 			SID = open.json?.value?.sessionId;
 			if (!SID) throw new Error('open failed: ' + (open.raw || open.stderr).slice(0, 400));
 			log(`session ${SID} opened`);
-			const load = inv({ cmd: 'load', bundlePath: bundle }, 150000);
+			const load = inv({ cmd: 'load', bundlePath: bundleClient, wasmPath: wasmClient || undefined }, 150000);
 			log(`bundle imported in client; exports ${load.exports}`);
 			const probe = inv({ cmd: 'probe' });
 			wjson('probe.json', probe);

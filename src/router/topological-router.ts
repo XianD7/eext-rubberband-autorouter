@@ -216,18 +216,29 @@ export class TopologicalRouter {
 	}
 
 	/** 节拍到点：把累积的最新几何批量写入画布 */
+	private liveFlushing = false;
 	private async flushLive(): Promise<void> {
-		if (this.finalizing || !this.livePending.size) return;
-		const batch = [...this.livePending.entries()];
-		this.livePending.clear();
-		for (const [name, g] of batch) {
-			if (this.finalizing) { this.livePending.clear(); return; }
-			try {
-				if (!g.prims.length) await this.deleteNet(name);
-				else await this.writeNet(name, g.prims, g.vias);
-			} catch (err) {
-				console.warn('[RRouter] 节拍写入失败:', err);
+		// 防重入：写入慢于 5s 节拍时，上一批没写完就跳过本拍（否则多个 flush
+		// 并发 delete/create 同一批网络，画布反复闪烁且 create 调用量翻倍）。
+		if (this.liveFlushing || this.finalizing || !this.livePending.size) return;
+		this.liveFlushing = true;
+		try {
+			const batch = [...this.livePending.entries()];
+			this.livePending.clear();
+			for (const [name, g] of batch) {
+				if (this.finalizing) { this.livePending.clear(); return; }
+				try {
+					if (!g.prims.length) {
+						await this.deleteNet(name);
+					} else if (this.netWrittenSig.get(name) !== this.netSig(mergePrims(g.prims), g.vias)) {
+						await this.writeNet(name, g.prims, g.vias);
+					}
+				} catch (err) {
+					console.warn('[RRouter] 节拍写入失败:', err);
+				}
 			}
+		} finally {
+			this.liveFlushing = false;
 		}
 	}
 
@@ -600,8 +611,9 @@ export class TopologicalRouter {
 					await queue.idle();
 				} else {
 					const ws = startWorkerSession(worker as any, queue, jobMsg, handle, {
-						// 完成不 terminate：Worker 保持存活供下次重跑复用（取消/出错时仍会 terminate）
-						keepAlive: true,
+						// 完成后 terminate：EDA 每次菜单调用可能重建扩展模块，遗留 Worker 无法被
+						// 后续实例复用，只会泄漏（实测多次运行后残留多个 blob Worker）。
+						keepAlive: false,
 						onTerminate: () => {
 							this.tightenWorker = null;
 							this.tightenCancel = null;
@@ -1784,9 +1796,10 @@ export class TopologicalRouter {
 			this.finalizing = false;
 			this.stopLiveTimer();
 			this.isRouting = false;
-			// 注意：不在这里 terminate Worker —— 常驻复用给下一次「重跑 / 再次布线」，
-			// 避免每次重新创建 Worker 再握手 wasm（EDA 沙箱实测第二次握手超时）。
-			// 取消/出错路径分别在 cancel() / onerror 里 dropWorker()。
+			// 运行结束必须 terminate Worker：EDA 每次菜单调用可能重建扩展模块，旧模块
+			// 里的 Worker 不会被新实例复用（实测两次布线残留 2 个 blob Worker，多次后
+			// 累积导致 devtools 白屏 / 后续 WASM 加载失败）。新建 Worker 握手仅 ~0.3s。
+			this.dropWorker();
 		}
 	}
 
@@ -1858,18 +1871,18 @@ export class TopologicalRouter {
 			await this.initWasmInWorker(worker, new Uint8Array(0));
 			return false;
 		}
+		const wasmLen = bytes.byteLength;
 		const res = await this.initWasmInWorker(worker, bytes);
 		if (res.ok) {
 			this.wasmWorker = worker;
 			this.onLog?.('[WASM] 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
-			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
+			// bytes.buffer 已 transfer 给 Worker，不能再读 byteLength（会显示 0）
+			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${wasmLen} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
 			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
 		} else {
-			// 超时/Worker 出错：这个 Worker 已不可用（之前只在每次 route 新建时才安全），
-			// 丢弃它让后续调用重建，避免复用坏死的 Worker 导致 plan 永久挂起。
-			if (res.error && /超时|Worker 错误/.test(res.error) && this.worker === worker) {
-				this.dropWorker();
-			}
+			// 任何握手失败（超时 / Worker 错误 / 模块实例化异常）都丢弃这个 Worker：
+			// 留着可能处于半坏状态，下次重跑直接重建并重新握手，不依赖上次失败状态。
+			if (this.worker === worker) this.dropWorker();
 			const tail = WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解';
 			console.warn(`[RRouter] [WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
 			showWarning(`WASM 求解内核加载失败${tail}（${res.error ?? '未知原因'}）`);
@@ -2077,7 +2090,7 @@ export class TopologicalRouter {
 	private async deleteExisting(
 		cls: 'pcb_PrimitiveLine' | 'pcb_PrimitiveArc' | 'pcb_PrimitiveVia',
 		ids: string[],
-	): Promise<number> {
+	): Promise<number | null> {
 		if (!ids.length) return 0;
 		const api: any = (eda as any)?.[cls];
 		if (!api || typeof api.delete !== 'function') return 0;
@@ -2100,7 +2113,7 @@ export class TopologicalRouter {
 			return exist.length;
 		} catch (err) {
 			console.warn(`[RRouter] 删除 ${cls} 失败:`, err);
-			return 0;
+			return null;   // 删除失败：调用方需按网络名扫描兜底
 		}
 	}
 
@@ -2110,14 +2123,20 @@ export class TopologicalRouter {
 		const rec = this.netPrimIds.get(name);
 		this.netPrimIds.delete(name);
 		this.netWrittenSig.delete(name);
+		let needScan = !rec;
 		if (rec) {
-			if (rec.lines.length) await this.deleteExisting('pcb_PrimitiveLine', rec.lines);
-			if (rec.arcs.length) await this.deleteExisting('pcb_PrimitiveArc', rec.arcs);
-			if (rec.vias.length) await this.deleteExisting('pcb_PrimitiveVia', rec.vias);
+			// ID 批量删除成功就不做全文档扫描：purgeNetFromDocument 的 3 类 getAll
+			// 在全板逐网重复调用是主线程 IO 的大头（实测删旧/扫描 9.8s）。
+			// EDA 批量删除偶发只生效一部分的残留，由收尾 purgeManagedNets 与
+			// reconcileCanvas 兜底清理。
+			if (rec.lines.length && (await this.deleteExisting('pcb_PrimitiveLine', rec.lines)) === null) needScan = true;
+			if (rec.arcs.length && (await this.deleteExisting('pcb_PrimitiveArc', rec.arcs)) === null) needScan = true;
+			if (rec.vias.length && (await this.deleteExisting('pcb_PrimitiveVia', rec.vias)) === null) needScan = true;
 		}
+		if ((globalThis as any).__RB_PROFILE_WRITE__) console.log(`[RRouter] [prof-del] ${name} ms=${Date.now() - _dT} rec=${rec ? rec.lines.length + '/' + rec.arcs.length + '/' + rec.vias.length : 'none'} scan=${needScan}`);
+		if (!needScan) { this.touchedNets.delete(name); this.ioTiming.deleteMs += Date.now() - _dT; return; }
 		if (!rec && !this.touchedNets.has(name)) { this.ioTiming.deleteMs += Date.now() - _dT; return; }
 
-		// EDA 的批量删除偶发只生效一部分；按网络名再扫描清理，避免残留走线
 		const leftover = await this.purgeNetFromDocument(name);
 		if (leftover > 0) {
 			this.onLog?.(`已清理网络 ${name} 的 ${leftover} 个残留图元`, 'info');
@@ -2221,12 +2240,17 @@ export class TopologicalRouter {
 					const actual = count.get(name) ?? 0;
 					if (actual !== expect) rewrite.push(name);
 				}
-				for (const name of rewrite) {
-					rewritten.add(name);
-					await this.purgeNetFromDocument(name);
-					const ps = primsOf.get(name) ?? [];
-					if (ps.length) await this.writeNet(name, ps, viasOf.get(name) ?? [], true);
-					changed++;
+				if (rewrite.length) {
+					// 批量清理一次（3 类全扫）代替逐网 purgeNetFromDocument（每网 3 类 × 2 轮）
+					await this.purgeManagedNets(new Set(rewrite));
+					for (const name of rewrite) {
+						rewritten.add(name);
+						this.netPrimIds.delete(name);
+						this.touchedNets.delete(name);
+						const ps = primsOf.get(name) ?? [];
+						if (ps.length) await this.writeNet(name, ps, viasOf.get(name) ?? [], true);
+						changed++;
+					}
 				}
 				if (rewrite.length) this.onLog?.(`画布核对：重写 ${rewrite.length} 个网络（数量与引擎终态不符）`, 'warn');
 			} catch { /* ignore */ }
@@ -2303,7 +2327,6 @@ export class TopologicalRouter {
 	private async writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
 		const _wT = Date.now();
 		await this.deleteNet(name);
-		this.ioTiming.writeMs += Date.now() - _wT;
 		if (this.currentOptions?.livePreview === false && !force) return;
 
 		// 线宽按网络从设计规则取（网络规则 Track 字段）；无规则网用参数窗默认线宽
@@ -2323,10 +2346,24 @@ export class TopologicalRouter {
 			}
 			return r;
 		};
+		// 并发插入：EDA 的 create 是逐次跨进程调用（实测单次 ~14ms，100 条串行
+		// 1.45s、并发 100 条 0.33s，约 4.4×）。没有批量 create API，所以按固定
+		// 并发窗口并发发 create，同时保持「先过孔后走线」的先后约束。
+		const CONCURRENCY = 32;
+		const runPool = async <T>(items: T[], worker: (it: T, idx: number) => Promise<void>): Promise<void> => {
+			let next = 0;
+			const lanes = Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
+				while (next < items.length) {
+					const idx = next++;
+					await worker(items[idx], idx);
+				}
+			});
+			await Promise.all(lanes);
+		};
+		const _cT = Date.now();
 
 		// 先建过孔再建走线：EDA 不会把已存在的走线自动连接到后创建的过孔
-		const _cT = Date.now();
-		for (const via of vias) {
+		await Promise.all(vias.map(async (via) => {
 			try {
 				const created = await retryCreate(() => eda.pcb_PrimitiveVia.create(via.net, via.x, via.y, via.hole, via.dia));
 				const id = primitiveIdOf(created);
@@ -2334,70 +2371,71 @@ export class TopologicalRouter {
 			} catch (err) {
 				console.warn(`[RRouter] 创建过孔失败 (${via.net}):`, err);
 			}
-		}
+		}));
 
-		let lastEnd: { x: number; y: number } | null = null;
-		let count = 0;
 		let written = 0;
-
+		// 预计算写入动作：按融合后的顺序生成线段/圆弧（起点按规划折点连续，
+		// 不再依赖上一条 create 的返回坐标，从而可以并发）
+		type WriteOp = { kind: 'line'; layer: number; sx: number; sy: number; ex: number; ey: number }
+			| { kind: 'arc'; layer: number; sx: number; sy: number; ex: number; ey: number; deg: number };
+		const ops: WriteOp[] = [];
+		let lastEnd: { x: number; y: number } | null = null;
 		for (const pr of prims) {
-			try {
-				if (pr.kind === 'line') {
-					// 极短线段也不能丢：它是切线链的接续段，丢了会断网
-					let sx = pr.x1!, sy = pr.y1!;
-					const ex = pr.x2!, ey = pr.y2!;
+			if (pr.kind === 'line') {
+				// 极短线段也不能丢：它是切线链的接续段，丢了会断网
+				let sx = pr.x1!, sy = pr.y1!;
+				const ex = pr.x2!, ey = pr.y2!;
+				if (lastEnd && Math.hypot(sx - lastEnd.x, sy - lastEnd.y) < 0.5) {
+					sx = lastEnd.x; sy = lastEnd.y;
+				}
+				ops.push({ kind: 'line', layer: pr.layer, sx, sy, ex, ey });
+				lastEnd = { x: ex, y: ey };
+			} else {
+				const deg = (pr.sweep ?? 0) * 180 / Math.PI;
+				let sx = pr.cx! + pr.r! * Math.cos(pr.startAngle!);
+				let sy = pr.cy! + pr.r! * Math.sin(pr.startAngle!);
+				const sweep = pr.sweep ?? 0;
+				const ex = pr.cx! + pr.r! * Math.cos(pr.startAngle! + sweep);
+				const ey = pr.cy! + pr.r! * Math.sin(pr.startAngle! + sweep);
+				// 极小的弧：降级为等效直线段（不能跳过，否则切线链断网）
+				if (Math.abs(deg) < 0.05) {
 					if (lastEnd && Math.hypot(sx - lastEnd.x, sy - lastEnd.y) < 0.5) {
 						sx = lastEnd.x; sy = lastEnd.y;
 					}
-					const created = await retryCreate(() => eda.pcb_PrimitiveLine.create(name, pr.layer, sx, sy, ex, ey, drcWidth, false));
-					const ce = created as any;
-					lastEnd = (ce && typeof ce.endX === 'number') ? { x: ce.endX, y: ce.endY } : { x: ex, y: ey };
+					ops.push({ kind: 'line', layer: pr.layer, sx, sy, ex, ey });
+					lastEnd = { x: ex, y: ey };
+				} else if (Math.abs(Math.abs(deg) - 360) >= 0.05) {
+					// 近整圆的弧无法用两点式表达：跳过（起终点几乎重合，不影响连通）
+					if (lastEnd && Math.hypot(sx - lastEnd.x, sy - lastEnd.y) < 0.5) {
+						sx = lastEnd.x; sy = lastEnd.y;
+					}
+					ops.push({ kind: 'arc', layer: pr.layer, sx, sy, ex, ey, deg });
+					lastEnd = { x: ex, y: ey };
+				}
+			}
+		}
+		await runPool(ops, async (op) => {
+			try {
+				if (op.kind === 'line') {
+					const created = await retryCreate(() => eda.pcb_PrimitiveLine.create(name, op.layer, op.sx, op.sy, op.ex, op.ey, drcWidth, false));
 					const id = primitiveIdOf(created);
 					if (created) rec.lines.push(id || created);
 					written++;
 				} else {
-					const deg = (pr.sweep ?? 0) * 180 / Math.PI;
-					let sx = pr.cx! + pr.r! * Math.cos(pr.startAngle!);
-					let sy = pr.cy! + pr.r! * Math.sin(pr.startAngle!);
-					// 极小的弧：降级为等效直线段（不能跳过，否则切线链断网）
-					if (Math.abs(deg) < 0.05) {
-						const ex0 = pr.cx! + pr.r! * Math.cos(pr.startAngle! + (pr.sweep ?? 0));
-						const ey0 = pr.cy! + pr.r! * Math.sin(pr.startAngle! + (pr.sweep ?? 0));
-						if (lastEnd && Math.hypot(sx - lastEnd.x, sy - lastEnd.y) < 0.5) {
-							sx = lastEnd.x; sy = lastEnd.y;
-						}
-						const createdL = await retryCreate(() => eda.pcb_PrimitiveLine.create(name, pr.layer, sx, sy, ex0, ey0, drcWidth, false));
-						const ceL = createdL as any;
-						lastEnd = (ceL && typeof ceL.endX === 'number') ? { x: ceL.endX, y: ceL.endY } : { x: ex0, y: ey0 };
-						const idL = primitiveIdOf(createdL);
-						if (createdL) rec.lines.push(idL || createdL);
-						written++;
-					} else if (Math.abs(Math.abs(deg) - 360) >= 0.05) {
-						// 近整圆的弧无法用两点式表达：跳过（起终点几乎重合，不影响连通）
-						const ex = pr.cx! + pr.r! * Math.cos(pr.startAngle! + (pr.sweep ?? 0));
-						const ey = pr.cy! + pr.r! * Math.sin(pr.startAngle! + (pr.sweep ?? 0));
-						if (lastEnd && Math.hypot(sx - lastEnd.x, sy - lastEnd.y) < 0.5) {
-							sx = lastEnd.x; sy = lastEnd.y;
-						}
-						const created = await retryCreate(() => eda.pcb_PrimitiveArc.create(name, pr.layer, sx, sy, ex, ey, deg, drcWidth));
-						const ce = created as any;
-						lastEnd = (ce && typeof ce.endX === 'number') ? { x: ce.endX, y: ce.endY } : { x: ex, y: ey };
-						const id = primitiveIdOf(created);
-						if (created) rec.arcs.push(id || created);
-						written++;
-					}
+					const created = await retryCreate(() => eda.pcb_PrimitiveArc.create(name, op.layer, op.sx, op.sy, op.ex, op.ey, op.deg, drcWidth));
+					const id = primitiveIdOf(created);
+					if (created) rec.arcs.push(id || created);
+					written++;
 				}
 			} catch (err) {
 				console.warn(`[RRouter] 写入图元失败 (${name}):`, err);
 			}
-
-			// 每写 32 个图元让渲染器呼吸一次，实现动态刷新
-			if ((++count & 31) === 0) await breathe();
-		}
+		});
 
 		const _createMs = Date.now() - _cT;
+		if ((globalThis as any).__RB_PROFILE_WRITE__) console.log(`[RRouter] [prof-write] ${name} lines/arcs=${ops.length} vias=${vias.length} create=${_createMs}ms total=${Date.now() - _wT}ms at=${Date.now() - this.startedAt}ms`);
 		this.ioTiming.createMs += _createMs;
-		this.ioTiming.writeMs += Date.now() - _wT - _createMs;
+		this.ioTiming.writeMs += Date.now() - _wT;
 		this.ioTiming.writes++;
 		this.ioTiming.prims += written + rec.vias.length;
 		this.netGeom.set(name, { segments: written, vias: rec.vias.length });

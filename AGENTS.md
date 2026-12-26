@@ -138,6 +138,9 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
   在 `isWorkerSupported()`（走 `globalThis` 判断）通过后仍抛 `Cannot read properties of undefined
   (reading 'createObjectURL')`，被 catch 静默回退主线程；WASM 同步求解在主线程跑 → 编辑器卡死、
   devtools 白屏。创建 Worker 必须经 `globalThis` 取构造器（见 `worker-source.ts`）。
+- **Worker 必须在每次布线/拉紧结束时 terminate**：EDA 每次菜单调用可能重新执行扩展入口（模块级状态不保留），
+  旧模块的 Worker 无法被新实例复用，不 terminate 会持续泄漏 blob Worker（实测两次布线残留 2 个），
+  多次后 devtools 白屏 / 后续 WASM 加载失败。新建 Worker 握手只需 ~0.3s。
 - 焊盘 `layerId = 12` 是多层（通孔）：可在顶/底层连接，**不能在 12 层走线**。
 - **`npx tsc --noEmit` 当前有 5 个基线错误**（`src/utils/toast.ts` 4 个：传裸字符串
   而非 `ESYS_ToastMessageType`；`src/router/planning-engine.ts` 1 个：可选数组）。

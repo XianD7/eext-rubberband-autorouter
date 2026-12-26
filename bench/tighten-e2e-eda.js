@@ -21,6 +21,18 @@ async function loadBundle(bundlePath) {
 if (args.cmd === 'load') {
 	const mod = await loadBundle(args.bundlePath);
 	mod.setup(eda);
+	if (args.wasmPath) {
+		// e2e 运行在 eda 扩展上下文，getExtensionFile 不指向本扩展目录：测试时注入 dist/rb-solver.wasm
+		const wf = await eda.sys_FileSystem.readFileFromFileSystem(args.wasmPath);
+		if (!wf) throw new Error('cannot read wasm: ' + args.wasmPath);
+		const wbuf = new Uint8Array(await wf.arrayBuffer());
+		const fs = globalThis.eda.sys_FileSystem;
+		const orig = typeof fs.getExtensionFile === 'function' ? fs.getExtensionFile.bind(fs) : null;
+		fs.getExtensionFile = async (uri) => {
+			if (String(uri).endsWith('rb-solver.wasm')) return { arrayBuffer: async () => wbuf.buffer.slice(0) };
+			return orig ? orig(uri) : null;
+		};
+	}
 	await mod.ensurePcbTab();
 	return { loaded: true, exports: Object.keys(mod) };
 }

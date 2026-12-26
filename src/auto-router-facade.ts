@@ -207,17 +207,20 @@ export class AutoRouterFacade {
 	}
 
 	/** 把求解内核状态同步到进度窗的常驻状态条（不受日志滚动/清空影响） */
+	private lastSolverState: { state: 'wasm' | 'failed' | 'ts'; fallbackAllowed: boolean } | null = null;
 	private forwardSolverState(message: string): void {
 		let state: 'wasm' | 'failed' | 'ts' | null = null;
-		if (message.includes('求解内核：已加载启用')) state = 'wasm';
-		else if (message.includes('求解内核：读不到') || message.includes('求解内核：加载失败')) state = 'failed';
+		if (message.includes('求解内核：已加载启用') || message.includes('求解内核已启用')) state = 'wasm';
+		else if (message.includes('求解内核：读不到') || message.includes('求解内核：加载失败') || message.includes('求解内核未启用')) state = 'failed';
 		else if (message.includes('求解内核：TS')) state = 'ts';
 		if (!state) return;
-		this.bridge.send(PROGRESS_ID, {
-			type: 'solver',
-			state,
-			fallbackAllowed: state === 'wasm' ? true : WASM_FALLBACK_TO_TS,
-		});
+		this.lastSolverState = { state, fallbackAllowed: state === 'wasm' ? true : WASM_FALLBACK_TO_TS };
+		this.sendSolverState();
+	}
+	/** 进度窗就绪/重开时补发最近一次内核状态（否则 begin 会把它覆盖回「检测中…」） */
+	private sendSolverState(): void {
+		if (!this.lastSolverState) return;
+		this.bridge.send(PROGRESS_ID, { type: 'solver', ...this.lastSolverState });
 	}
 
 	private beginMessage(options: RouterUiOptions): Record<string, unknown> {
@@ -243,6 +246,8 @@ export class AutoRouterFacade {
 				{
 					onReady: (send) => {
 						send(this.beginMessage(options));
+						// 若路由已先把内核状态推进来（iframe 尚未就绪时丢失），补发一次
+						if (this.lastSolverState) send({ type: 'solver', ...this.lastSolverState });
 					},
 					onMessage: (msg) => {
 						if (msg.type === 'cancel') {
