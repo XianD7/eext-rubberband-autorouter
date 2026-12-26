@@ -26,7 +26,7 @@ import {
 	RenderedPrim, PlannedVia, PadShape, EnginePad,
 	mergePrims, isGroundNetName, isPowerNetName, renderedLength,
 } from './planning-engine';
-import { createPlanningWorker, isWorkerSupported } from './worker-source';
+import { createPlanningWorker } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
 import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './solver-config';
 import { setPathSolver } from './path-solver';
@@ -280,9 +280,35 @@ export class TopologicalRouter {
 	}
 
 	private worker: Worker | null = null;
+	/**
+	 * 已完成 init-wasm 握手的 Worker 引用（同一个 worker 只握手/实例化一次）。
+	 * 为什么常驻复用：EDA 沙箱里每次重新布线都新建 Worker 时，第二次握手会
+	 * wasm-ready 超时（2026-12-27 实测），且重跑时重复编译 wasm 无意义 ——
+	 * 路由/拉紧共用同一个 Worker，只有取消/出错才 terminate 重建。
+	 */
+	private wasmWorker: Worker | null = null;
 	private engine: PlanningEngine | null = null;
 	private forceFinish: (() => void) | null = null;
 	private cancelTimer: ReturnType<typeof setTimeout> | null = null;
+
+	/** 取常驻 Worker（没有则创建）；WASM 状态由 tryInitWasm 对同一个 worker 只握手一次 */
+	private acquireWorker(): Worker | null {
+		if (this.worker) return this.worker;
+		const worker = createPlanningWorker();
+		if (!worker) return null;
+		this.worker = worker;
+		if (this.wasmWorker !== worker) this.wasmWorker = null;
+		return worker;
+	}
+
+	/** 终止并丢弃 Worker（取消/错误时用）；下次 acquireWorker 会重建并重新握手 */
+	private dropWorker(): void {
+		if (this.worker) {
+			try { this.worker.terminate(); } catch { /* ignore */ }
+		}
+		this.worker = null;
+		this.wasmWorker = null;
+	}
 
 	private startedAt = 0;
 	private totalNets = 0;
@@ -552,20 +578,39 @@ export class TopologicalRouter {
 			};
 
 			// ── 求解在 Worker（不卡主线程）；主线程只做写入/刷新 ──
-			const worker = isWorkerSupported() ? createPlanningWorker() : null;
+			// 与布线共用常驻 Worker：重跑/再次布线复用已握手过的 WASM 实例
+			const worker = this.acquireWorker();
 			if (worker) {
 				this.tightenWorker = worker;
-				// WASM 求解内核：拉紧 Worker 是独立实例，需单独握手（否则阶段 2/3 走 TS）
+				// WASM 求解内核：首次使用时握手（已握手过的同一个 Worker 直接跳过）
 				await this.tryInitWasm(worker);
-				const ws = startWorkerSession(worker as any, queue, jobMsg, handle, {
-					onTerminate: () => { this.tightenWorker = null; this.tightenCancel = null; },
-				});
-				session = ws;
-				// 取消：Worker 已被 cancel() 终止；等已入队的回写落盘再返回
-				this.tightenCancel = () => ws.cancel();
-				// Worker 出错：startWorkerSession 等写入队列排空后才 reject，
-				// 保证本方法返回（tightening 复位）时画布已不再被写
-				await ws.done;
+				if (this.worker !== worker) {
+					// 握手超时/Worker 出错已被丢弃：走主线程兜底（同样遵守 WASM 开关）
+					this.tightenWorker = null;
+					this.tightenCancel = null;
+					this.onLog?.('Worker 无响应已丢弃，回退到主线程计算', 'warn');
+					await this.initWasmOnMainThread();
+					await runTightenJob(jobMsg, handle, () => this.shouldCancel || wb.halted, new PlanningEngine());
+					await queue.idle();
+				} else {
+					const ws = startWorkerSession(worker as any, queue, jobMsg, handle, {
+						// 完成不 terminate：Worker 保持存活供下次重跑复用（取消/出错时仍会 terminate）
+						keepAlive: true,
+						onTerminate: () => {
+							this.tightenWorker = null;
+							this.tightenCancel = null;
+							if (this.worker === worker) { this.worker = null; this.wasmWorker = null; }
+						},
+					});
+					session = ws;
+					// 取消：Worker 已被 cancel() 终止；等已入队的回写落盘再返回
+					this.tightenCancel = () => ws.cancel();
+					// Worker 出错：startWorkerSession 等写入队列排空后才 reject，
+					// 保证本方法返回（tightening 复位）时画布已不再被写
+					await ws.done;
+					this.tightenWorker = null;
+					this.tightenCancel = null;
+				}
 			} else {
 				// 主线程回退（无 Worker 环境）：与 Worker 共用同一个任务函数，并传入新引擎以获得同样的可选重解阶段
 				await this.initWasmOnMainThread();
@@ -1463,12 +1508,19 @@ export class TopologicalRouter {
 			if (RROUTER_SOLVER !== 'wasm') {
 				this.onLog?.('求解内核：TS（编译期开关）', 'info');
 			}
-			const worker = createPlanningWorker();
+			const worker = this.acquireWorker();
 			let result: PlanningResult;
 			if (worker) {
 				this.onLog?.('规划引擎：Web Worker（主线程不参与计算）', 'info');
 				await this.tryInitWasm(worker);
-				result = await this.planInWorker(worker, input);
+				if (this.worker === worker) {
+					result = await this.planInWorker(worker, input);
+				} else {
+					// 握手超时/Worker 出错已被丢弃：主线程兜底（同样遵守 WASM 开关）
+					this.onLog?.('Worker 无响应已丢弃，回退到主线程计算', 'warn');
+					await this.initWasmOnMainThread();
+					result = await this.planOnMainThread(input);
+				}
 			} else {
 				this.onLog?.('当前环境不支持 Web Worker，回退到主线程计算', 'warn');
 				await this.initWasmOnMainThread();
@@ -1631,13 +1683,14 @@ export class TopologicalRouter {
 				clearTimeout(this.cancelTimer);
 				this.cancelTimer = null;
 			}
-			try { (this.worker as any)?.terminate?.(); } catch { /* ignore */ }
-			this.worker = null;
 			this.engine = null;
 			this.forceFinish = null;
 			this.finalizing = false;
 			this.stopLiveTimer();
 			this.isRouting = false;
+			// 注意：不在这里 terminate Worker —— 常驻复用给下一次「重跑 / 再次布线」，
+			// 避免每次重新创建 Worker 再握手 wasm（EDA 沙箱实测第二次握手超时）。
+			// 取消/出错路径分别在 cancel() / onerror 里 dropWorker()。
 		}
 	}
 
@@ -1695,6 +1748,8 @@ export class TopologicalRouter {
 			}
 			return false;
 		}
+		// 同一个常驻 Worker 已握手成功：重跑/再次布线直接复用，不再重复传 wasm
+		if (this.wasmWorker === worker) return true;
 		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
 		if (!bytes) {
 			// 读不到 .wasm 也要通知 Worker：Worker 收到空字节会走「加载失败」分支并按
@@ -1709,10 +1764,16 @@ export class TopologicalRouter {
 		}
 		const res = await this.initWasmInWorker(worker, bytes);
 		if (res.ok) {
+			this.wasmWorker = worker;
+			this.onLog?.('[WASM] 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
 			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
 			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
-			this.onLog?.('[WASM] 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
 		} else {
+			// 超时/Worker 出错：这个 Worker 已不可用（之前只在每次 route 新建时才安全），
+			// 丢弃它让后续调用重建，避免复用坏死的 Worker 导致 plan 永久挂起。
+			if (res.error && /超时|Worker 错误/.test(res.error) && this.worker === worker) {
+				this.dropWorker();
+			}
 			const tail = WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解';
 			console.warn(`[RRouter] [WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
 			showWarning(`WASM 求解内核加载失败${tail}（${res.error ?? '未知原因'}）`);
@@ -1827,6 +1888,8 @@ export class TopologicalRouter {
 
 			worker.onerror = (event: ErrorEvent) => {
 				const message = event?.message || 'Worker 运行出错';
+				// Worker 已崩：丢弃常驻引用，避免下次重跑复用一个死 Worker
+				if (this.worker === worker) this.dropWorker();
 				finish(() => reject(new Error(message)));
 			};
 
@@ -2291,8 +2354,10 @@ export class TopologicalRouter {
 		if (!this.isRouting) {
 			if (this.tightening) {
 				this.shouldCancel = true;
-				try { this.tightenWorker?.terminate(); } catch { /* ignore */ }
+				const w = this.tightenWorker;
+				try { w?.terminate(); } catch { /* ignore */ }
 				this.tightenWorker = null;
+				if (w && this.worker === w) { this.worker = null; this.wasmWorker = null; }
 				this.tightenCancel?.();
 				this.tightenCancel = null;
 				this.onLog?.('拉紧已停止', 'warn');
@@ -2306,10 +2371,7 @@ export class TopologicalRouter {
 		// 实时节拍继续刷，表现为「点了停止还要等很久且线还在长」。
 		this.onLog?.('布线已停止', 'warn');
 		this.engine?.cancel();   // 无 Worker 的主线程回退仍走协同取消
-		if (this.worker) {
-			try { this.worker.terminate(); } catch { /* ignore */ }
-			this.worker = null;
-		}
+		this.dropWorker();        // 终止并清空常驻 Worker（下次重跑会重建并重新握手）
 		if (this.cancelTimer) {
 			clearTimeout(this.cancelTimer);
 			this.cancelTimer = null;

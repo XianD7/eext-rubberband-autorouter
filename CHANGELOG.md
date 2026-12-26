@@ -18,7 +18,7 @@
 - Redesigned the 372px params dialog with dual tabs (Settings / Nets), single-row progress stats with a persistent solver-kernel chip, and bilingual hover tips.
 - `npm run build` no longer bumps the version; `npm run build:dev` appends `-MMDDHHmm` to the package version.
 
-## [0.0.207] - 2026-12-26
+## [0.0.207] - 2026-11-23
 
 **中文**
 - 拓扑橡皮筋布线（可视图 + Dijkstra，网格/协商网格兜底）与「拉紧已有布线」双能力。

@@ -1495,7 +1495,7 @@ export interface WorkerSession {
  */
 export function startWorkerSession(
 	w: WorkerLike, queue: SerialQueue, job: unknown, onEvent: (m: any) => void,
-	hooks: { onTerminate?: () => void } = {},
+	hooks: { onTerminate?: () => void; keepAlive?: boolean } = {},
 ): WorkerSession {
 	let settled = false;
 	let stopped = false;   // 之后到达的消息一律忽略
@@ -1523,7 +1523,8 @@ export function startWorkerSession(
 		if (m.type === 'tightenDone') {
 			void queue.push(async () => {
 				if (stopped) return;
-				terminate();
+				// keepAlive：完成不 terminate，Worker 留给下一次重跑复用（is 常驻 Worker）
+				if (!hooks.keepAlive) terminate();
 				if (!settled) { settled = true; resolveFn(); }
 			});
 		}
