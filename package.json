@@ -4,10 +4,11 @@
   "description": "基于拓扑橡皮筋算法的PCB自动布线工具，使用本地JavaScript算法完成布线",
   "main": "dist/index.js",
   "scripts": {
-    "build": "node scripts/bump-version.js && tsx config/esbuild-prod.ts && npm run package",
+    "build": "node scripts/bump-version.js && npm run build:wasm && tsx config/esbuild-prod.ts && npm run package",
     "watch": "tsx config/esbuild-prod.ts --watch",
     "package": "node -e \"const fs=require('fs');fs.rmSync('build/dist',{recursive:true,force:true});fs.mkdirSync('build/dist',{recursive:true})\" && tsx build/package-extension.ts",
-    "test": "node -e \"const fs=require('fs'),cp=require('child_process');for(const f of fs.readdirSync('test').filter(f=>f.endsWith('-test.ts')).sort()){const r=cp.spawnSync('npx',['tsx','test/'+f],{stdio:'inherit',shell:true});if(r.status!==0)process.exit(r.status||1)}\""
+    "test": "node -e \"const fs=require('fs'),cp=require('child_process');for(const f of fs.readdirSync('test').filter(f=>f.endsWith('-test.ts')).sort()){const r=cp.spawnSync('npx',['tsx','test/'+f],{stdio:'inherit',shell:true});if(r.status!==0)process.exit(r.status||1)}\"",
+    "build:wasm": "node scripts/build-wasm.mjs"
   },
   "keywords": [
     "pcb",

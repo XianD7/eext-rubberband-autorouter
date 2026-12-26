@@ -19,3 +19,6 @@ debug.log
 /build/
 /case/
 /tmp/
+
+# MoonBit 构建目录（wasm/rb-solver.wasm 产物入库，_build 不入库）
+/wasm/_build/

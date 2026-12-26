@@ -1,0 +1,15 @@
+pkgtype(kind: "foreign_library")
+
+import {
+  "moonbitlang/core/math",
+  "moonbitlang/core/hashmap",
+}
+
+options(
+  link: {
+    "wasm": {
+      "export-memory-name": "memory",
+      "heap-start-address": 1024,
+    },
+  },
+)

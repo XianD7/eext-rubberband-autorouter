@@ -54,6 +54,12 @@ ABI 契约：`docs/WASM-SOLVER-ABI.md`；产物：`dist/rb-solver.wasm`（经
 找不到文件或单次求解失败时回退 TS 求解器（由 `WASM_FALLBACK_TO_TS` 控制是否允许回退，
 `setPathSolver(solver, { allowFallback })`）；对拍测试：`test/routing-wasm-parity-test.ts`。
 
+WASM 源码在 `wasm/`（MoonBit 工程，wasm-linear-memory 后端；`moon.pkg` 用
+`pkgtype(kind: "foreign_library")` + `export-memory-name: "memory"`）。改源码后
+`npm run build:wasm` 编译并把产物同步到 `wasm/rb-solver.wasm`（入库，供对拍测试）与
+`dist/rb-solver.wasm`（构建产物，不入库）；`moon` 不在 PATH 时该脚本跳过不报错。
+`wasm/_build/` 已 gitignore。
+
 ---
 
 ## 核心不变量（改代码前必读）
@@ -81,7 +87,8 @@ ABI 契约：`docs/WASM-SOLVER-ABI.md`；产物：`dist/rb-solver.wasm`（经
 ```bash
 npm install
 npm run watch     # 监听构建
-npm run build     # bump 版本 + esbuild + 打包 .eext
+npm run build     # bump 版本 + build:wasm + esbuild + 打包 .eext
+npm run build:wasm # 编译 wasm/ 下的 MoonBit 求解器 → wasm/rb-solver.wasm + dist/（无 moon 则跳过）
 npm run package   # 只打包
 npm test          # 串行跑 test/ 下全部 *-test.ts
 npx tsc --noEmit -p tsconfig.json   # 类型检查
