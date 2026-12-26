@@ -295,7 +295,7 @@ export async function runTightenJob(
 			}
 		} catch (err) {
 			// 单段几何异常：保持当前几何（不影响其它段）
-			if ((globalThis as any).__RB_TIGHTEN_DIAG__) console.warn('[tighten] run', r.id, err);
+			if ((globalThis as any).__RB_TIGHTEN_DIAG__) console.warn('[RRouter] [tighten] run', r.id, err);
 		}
 		return changed ? r.cur : null;
 	};
@@ -439,7 +439,7 @@ export async function runTightenJob(
 			if (Math.hypot(ns.x - s.x, ns.y - s.y) > 0.001 || Math.hypot(ne.x - e.x, ne.y - e.y) > 0.001) continue;
 			const cand = tightenCandidate(env, norm, []);
 			if ((globalThis as any).__RB_TIGHTEN_DIAG__) {
-				console.warn('[tighten] solve', r.id, 'sub', len.toFixed(2), 'A*', chainLength(norm).toFixed(2), 'cand', cand ? chainLength(cand).toFixed(2) : null,
+				console.warn('[RRouter] [tighten] solve', r.id, 'sub', len.toFixed(2), 'A*', chainLength(norm).toFixed(2), 'cand', cand ? chainLength(cand).toFixed(2) : null,
 					'rawValid', validatePrims(env, norm).ok);
 			}
 			if (!cand || chainLength(cand) >= len - SOLVE_MIN_GAIN) continue;

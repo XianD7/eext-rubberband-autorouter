@@ -40,7 +40,7 @@ async function currentUiLang(): Promise<'zh' | 'en'> {
 export class AutoRouterFacade {
 	private router: TopologicalRouter | null = null;
 	private bridge = new DialogBridge();
-	private logger = new Logger('[AutoRouter]');
+	private logger = new Logger('[RRouter]');
 	private busy = false;
 	private progressVisible = false;
 	/** 最近一次使用的参数：重新布线 / 再次打开设置时复用 */
@@ -55,7 +55,7 @@ export class AutoRouterFacade {
 	/** 菜单入口：读取 DRC 默认值并打开参数弹窗 */
 	async openSettings(): Promise<void> {
 		// 扩展 console 日志：打开参数窗时就打印当前求解内核配置，一眼确认编译开关/回退状态
-		console.log(`[WASM] 打开参数窗：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}`);
+		console.log(`[RRouter] [WASM] 打开参数窗：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}`);
 		if (this.busy) {
 			await this.showProgress();
 			return;
@@ -139,7 +139,7 @@ export class AutoRouterFacade {
 		this.busy = true;
 		this.lastOptions = options;
 		this.uiLang = await currentUiLang();
-		console.log(`[WASM] 布线启动：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}（v${extensionConfig.version}）`);
+		console.log(`[RRouter] [WASM] 布线启动：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}（v${extensionConfig.version}）`);
 		showInfo('橡皮筋自动布线：开始布线');
 
 		// 进度窗口已存在时直接复用（避免关闭重开导致运行中被 onBeforeClose 取消）
@@ -207,8 +207,8 @@ export class AutoRouterFacade {
 	/** 把求解内核状态同步到进度窗的常驻状态条（不受日志滚动/清空影响） */
 	private forwardSolverState(message: string): void {
 		let state: 'wasm' | 'failed' | 'ts' | null = null;
-		if (message.includes('WASM 求解内核：已加载启用')) state = 'wasm';
-		else if (message.includes('WASM 求解内核：读不到') || message.includes('WASM 求解内核：加载失败')) state = 'failed';
+		if (message.includes('求解内核：已加载启用')) state = 'wasm';
+		else if (message.includes('求解内核：读不到') || message.includes('求解内核：加载失败')) state = 'failed';
 		else if (message.includes('求解内核：TS')) state = 'ts';
 		if (!state) return;
 		this.bridge.send(PROGRESS_ID, {

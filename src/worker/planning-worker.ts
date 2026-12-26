@@ -54,7 +54,7 @@ function emitLog(level: string, message: string): void {
 /** 把求解内核状态写进进度窗运行日志（每次 plan/tighten 开头调用） */
 function emitSolverStatus(): void {
 	if (RROUTER_SOLVER !== 'wasm') {
-		emitLog('info', '[求解器] 编译期开关为 ts：使用内置 TS 求解器');
+		emitLog('info', '求解内核：TS（编译期开关）');
 	} else if (wasmSolver) {
 		emitLog('success', `[WASM] 求解内核已启用：切点图 + Dijkstra 由 WASM 执行（回退 TS=${WASM_FALLBACK_TO_TS}）`);
 	} else {
@@ -97,7 +97,7 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 				// 编译期开关选了 TS：收到 wasm 字节也不启用（防止手工/遗留消息误开）
 				wasmSolver = null;
 				setPathSolver(null, { allowFallback: true });
-				console.log('[WASM] Worker：编译期开关 RROUTER_SOLVER=ts，未启用 WASM 求解器');
+				console.log('[RRouter] [WASM] Worker：编译期开关 RROUTER_SOLVER=ts，未启用 WASM 求解器');
 				ctx.postMessage({ type: 'wasm-ready', ok: false, error: '编译期开关为 ts，未启用 WASM 求解器' });
 				return;
 			}
@@ -132,20 +132,20 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 					}
 					return res;
 				}, { allowFallback: WASM_FALLBACK_TO_TS });
-				console.log('[WASM] Worker：WASM 求解内核已注册到 solveMulti 注入点 ✅（回退 TS 允许=' + WASM_FALLBACK_TO_TS + '）');
+				console.log('[RRouter] [WASM] Worker：WASM 求解内核已注册到 solveMulti 注入点 ✅（回退 TS 允许=' + WASM_FALLBACK_TO_TS + '）');
 				ctx.postMessage({ type: 'wasm-ready', ok: true });
 			} else {
 				wasmSolver = null;
 				wasmInitError = 'WASM 模块加载失败（缺导出或实例化异常）';
 				setPathSolver(null, { allowFallback: WASM_FALLBACK_TO_TS });
-				console.warn('[WASM] Worker：WASM 模块加载失败' + (WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退'));
+				console.warn('[RRouter] [WASM] Worker：WASM 模块加载失败' + (WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退'));
 				ctx.postMessage({ type: 'wasm-ready', ok: false, error: wasmInitError });
 			}
 		} catch (err) {
 			wasmSolver = null;
 			wasmInitError = 'WASM 初始化异常：' + safeError(err);
 			setPathSolver(null, { allowFallback: WASM_FALLBACK_TO_TS });
-			console.warn('[WASM] Worker：' + wasmInitError);
+			console.warn('[RRouter] [WASM] Worker：' + wasmInitError);
 			ctx.postMessage({ type: 'wasm-ready', ok: false, error: wasmInitError });
 		}
 		return;

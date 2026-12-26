@@ -102,12 +102,12 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	const ex: Partial<WasmExports> = instance?.exports ?? {};
 	for (const k of REQUIRED_EXPORTS) {
 		if (typeof (ex as any)[k] !== 'function') {
-			console.warn(`[WASM] 模块缺少导出 ${k}，回退 TS 求解器`);
+			console.warn(`[RRouter] [WASM] 模块缺少导出 ${k}，回退 TS 求解器`);
 			return null;
 		}
 	}
 	if (!ex.memory || typeof ex.memory.buffer?.byteLength !== 'number') {
-		console.warn('[WASM] 模块未导出 memory，回退 TS 求解器');
+		console.warn('[RRouter] [WASM] 模块未导出 memory，回退 TS 求解器');
 		return null;
 	}
 	const e = ex as unknown as WasmExports;
@@ -115,14 +115,14 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	// 握手 1：ABI 版本必须对上
 	const ver = e.rb_abi_version();
 	if (ver !== WASM_ABI_VERSION) {
-		console.warn(`[WASM] ABI 版本不匹配（模块 ${ver} ≠ 期望 ${WASM_ABI_VERSION}），回退 TS 求解器`);
+		console.warn(`[RRouter] [WASM] ABI 版本不匹配（模块 ${ver} ≠ 期望 ${WASM_ABI_VERSION}），回退 TS 求解器`);
 		return null;
 	}
 	// 握手 2：缓冲区容量
 	const inCap = e.rb_in_cap();
 	const outCap = e.rb_out_cap();
 	if (inCap < MIN_IN_CAP || outCap < MIN_OUT_CAP) {
-		console.warn(`[WASM] 缓冲区不足（in=${inCap} out=${outCap}），回退 TS 求解器`);
+		console.warn(`[RRouter] [WASM] 缓冲区不足（in=${inCap} out=${outCap}），回退 TS 求解器`);
 		return null;
 	}
 	// 握手 3（可选）：模块自检
@@ -131,19 +131,19 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	if (typeof selfTest === 'function') {
 		try {
 			if (selfTest.call(ex) !== 1) {
-				console.warn('[WASM] 模块自检未通过，回退 TS 求解器');
+				console.warn('[RRouter] [WASM] 模块自检未通过，回退 TS 求解器');
 				return null;
 			}
 			selfTested = true;
 		} catch (err) {
-			console.warn('[WASM] 模块自检抛异常，回退 TS 求解器:', err);
+			console.warn('[RRouter] [WASM] 模块自检抛异常，回退 TS 求解器:', err);
 			return null;
 		}
 	}
 
 	// 就绪日志：一眼能确认模块已被采用（用户排查「到底走没走 WASM」看这一行）
 	console.log(
-		`[WASM] 求解器就绪 ✅ ABI v${ver}，输入缓冲 ${Math.round(inCap / 1024)}KB，输出缓冲 ${Math.round(outCap / 1024)}KB` +
+		`[RRouter] [WASM] 求解器就绪 ✅ ABI v${ver}，输入缓冲 ${Math.round(inCap / 1024)}KB，输出缓冲 ${Math.round(outCap / 1024)}KB` +
 		(selfTested ? '，自检通过' : '（模块未导出 rb_self_test，跳过自检）'),
 	);
 
@@ -169,7 +169,7 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				const inPtr = e.rb_in_ptr();
 				if (blob.byteLength > e.rb_in_cap()) {
 					failures++;
-					console.warn(`[WASM] 请求 ${blob.byteLength}B 超出输入缓冲，回退 TS 求解器`);
+					console.warn(`[RRouter] [WASM] 请求 ${blob.byteLength}B 超出输入缓冲，回退 TS 求解器`);
 					return { ok: false, prims: [] };
 				}
 				// 每次重新取视图：memory.grow 会 detach 旧 buffer
@@ -184,7 +184,7 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 					failures++;
 					noPath++;
 					if (noPath === 1) {
-						console.warn(`[WASM] rb_solve 返回 0（无解或输入非法），回退 TS 求解器（首个：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length} ${dt}ms）`);
+						console.warn(`[RRouter] [WASM] rb_solve 返回 0（无解或输入非法），回退 TS 求解器（首个：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length} ${dt}ms）`);
 					}
 					return { ok: false, prims: [] };
 				}
@@ -196,9 +196,9 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				if (!res.ok) { failures++; return { ok: false, prims: [] }; }
 				if (!loggedFirst) {
 					loggedFirst = true;
-					console.log(`[WASM] 首个求解由 WASM 完成 ✅ 耗时 ${dt}ms，图元 ${res.prims.length}（请求：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length}）`);
+					console.log(`[RRouter] [WASM] 首个求解由 WASM 完成 ✅ 耗时 ${dt}ms，图元 ${res.prims.length}（请求：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length}）`);
 				} else if (calls % 200 === 0) {
-					console.log(`[WASM] 累计求解 ${calls} 次，失败 ${failures}，累计 ${totalMs}ms（平均 ${(totalMs / calls).toFixed(1)}ms/次）`);
+					console.log(`[RRouter] [WASM] 累计求解 ${calls} 次，失败 ${failures}，累计 ${totalMs}ms（平均 ${(totalMs / calls).toFixed(1)}ms/次）`);
 				}
 				return {
 					ok: true,
@@ -212,7 +212,7 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				};
 			} catch (err) {
 				failures++;
-				console.warn('[WASM] 求解异常，回退 TS 求解器:', err);
+				console.warn('[RRouter] [WASM] 求解异常，回退 TS 求解器:', err);
 				return { ok: false, prims: [] };
 			}
 		},
@@ -226,7 +226,7 @@ export async function instantiateWasmSolver(bytes: Uint8Array): Promise<WasmSolv
 		const { instance } = await WebAssembly.instantiate(bytes.buffer as ArrayBuffer);
 		return await createWasmSolver(instance);
 	} catch (err) {
-		console.warn('[WASM] 实例化失败，回退 TS 求解器:', err);
+		console.warn('[RRouter] [WASM] 实例化失败，回退 TS 求解器:', err);
 		return null;
 	}
 }

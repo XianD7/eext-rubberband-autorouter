@@ -70,7 +70,7 @@ interface PrimIdRecord {
 async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array | null> {
 	const fs = (eda as any)?.sys_FileSystem;
 	if (!fs || typeof fs.getExtensionFile !== 'function') {
-		console.warn('[WASM] 当前环境无 sys_FileSystem.getExtensionFile');
+		console.warn('[RRouter] [WASM] 当前环境无 sys_FileSystem.getExtensionFile');
 		return null;
 	}
 	// 不同客户端对「扩展内相对路径」的写法可能有差异：依次尝试几种等价写法
@@ -80,18 +80,18 @@ async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array 
 		try {
 			const file = await fs.getExtensionFile(uri);
 			if (!file) {
-				console.warn(`[WASM] 扩展内找不到 ${uri}`);
+				console.warn(`[RRouter] [WASM] 扩展内找不到 ${uri}`);
 				continue;
 			}
 			const buf = new Uint8Array(await file.arrayBuffer());
 			if (buf.byteLength) return buf;
-			console.warn(`[WASM] 扩展内文件为空: ${uri}`);
+			console.warn(`[RRouter] [WASM] 扩展内文件为空: ${uri}`);
 		} catch (err) {
 			lastErr = err;
-			console.warn(`[WASM] 读取 ${uri} 失败:`, err);
+			console.warn(`[RRouter] [WASM] 读取 ${uri} 失败:`, err);
 		}
 	}
-	if (lastErr) console.warn(`[WASM] 读取 ${relativePath} 失败（全部候选路径）:`, lastErr);
+	if (lastErr) console.warn(`[RRouter] [WASM] 读取 ${relativePath} 失败（全部候选路径）:`, lastErr);
 	return null;
 }
 
@@ -225,7 +225,7 @@ export class TopologicalRouter {
 				if (!g.prims.length) await this.deleteNet(name);
 				else await this.writeNet(name, g.prims, g.vias);
 			} catch (err) {
-				console.warn('[TopologicalRouter] 节拍写入失败:', err);
+				console.warn('[RRouter] 节拍写入失败:', err);
 			}
 		}
 	}
@@ -262,7 +262,7 @@ export class TopologicalRouter {
 			try {
 				await task();
 			} catch (err) {
-				console.warn('[TopologicalRouter] 写入任务失败:', err);
+				console.warn('[RRouter] 写入任务失败:', err);
 				this.onLog?.('写入图元失败：' + (err instanceof Error ? err.message : String(err)), 'error');
 			}
 			if (this.applyPending.size) await new Promise<void>(r => setTimeout(r, 30));
@@ -823,7 +823,7 @@ export class TopologicalRouter {
 				this.onLog?.(`焊盘补漏：${nettedPatched} 个有网焊盘被按网络枚举瞬时漏收，已从全局枚举补齐`, 'warn');
 			}
 		} catch (err) {
-			console.warn('[TopologicalRouter] 无网络焊盘收集失败:', err);
+			console.warn('[RRouter] 无网络焊盘收集失败:', err);
 		}
 
 		this.onLog?.(`解析完成：${allPads.length} 个焊盘，${padMap.size} 个可布线网络`, 'info');
@@ -1620,7 +1620,7 @@ export class TopologicalRouter {
 				failed: result.failed,
 			};
 		} catch (error) {
-			console.error('[TopologicalRouter] 布线错误:', error);
+			console.error('[RRouter] 布线错误:', error);
 			this.onLog?.('布线失败: ' + (error instanceof Error ? error.message : String(error)), 'error');
 			throw error;
 		} finally {
@@ -1646,7 +1646,7 @@ export class TopologicalRouter {
 		if (RROUTER_SOLVER !== 'wasm') {
 			if (!wasmTsLogged) {
 				wasmTsLogged = true;
-				console.log('[WASM] 主线程：编译期开关 RROUTER_SOLVER=ts —— 使用内置 TS 求解器');
+				console.log('[RRouter] [WASM] 主线程：编译期开关 RROUTER_SOLVER=ts —— 使用内置 TS 求解器');
 			}
 			return false;
 		}
@@ -1656,22 +1656,22 @@ export class TopologicalRouter {
 			// WASM_FALLBACK_TO_TS 设定回退策略 —— 禁止回退时后续注入点直接判无解，
 			// 而不是静默用 TS 实现（否则开关看起来「没生效」）。
 			const tail = WASM_FALLBACK_TO_TS ? '回退 TS 求解器' : '禁止回退 → 本次布线将判无解';
-			console.warn('[WASM] 主线程：读不到 dist/rb-solver.wasm，' + tail);
-			this.onLog?.(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`, 'warn');
+			console.warn('[RRouter] [WASM] 主线程：读不到 dist/rb-solver.wasm，' + tail);
+			this.onLog?.(`[WASM] 求解内核：读不到 dist/rb-solver.wasm，${tail}`, 'warn');
 			showWarning(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`);
 			await this.initWasmInWorker(worker, new Uint8Array(0));
 			return false;
 		}
 		const res = await this.initWasmInWorker(worker, bytes);
 		if (res.ok) {
-			console.log(`[WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
+			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
 			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
-			this.onLog?.('WASM 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
+			this.onLog?.('[WASM] 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
 		} else {
 			const tail = WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解';
-			console.warn(`[WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
+			console.warn(`[RRouter] [WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
 			showWarning(`WASM 求解内核加载失败${tail}（${res.error ?? '未知原因'}）`);
-			this.onLog?.(`WASM 求解内核：加载失败（${res.error ?? '未知原因'}）${tail}`, 'warn');
+			this.onLog?.(`[WASM] 求解内核：加载失败（${res.error ?? '未知原因'}）${tail}`, 'warn');
 		}
 		return res.ok;
 	}
@@ -1895,7 +1895,7 @@ export class TopologicalRouter {
 			await api.delete(exist);
 			return exist.length;
 		} catch (err) {
-			console.warn(`[TopologicalRouter] 删除 ${cls} 失败:`, err);
+			console.warn(`[RRouter] 删除 ${cls} 失败:`, err);
 			return 0;
 		}
 	}
@@ -2121,7 +2121,7 @@ export class TopologicalRouter {
 				const id = primitiveIdOf(created);
 				if (created) rec.vias.push(id || created);
 			} catch (err) {
-				console.warn(`[TopologicalRouter] 创建过孔失败 (${via.net}):`, err);
+				console.warn(`[RRouter] 创建过孔失败 (${via.net}):`, err);
 			}
 		}
 
@@ -2177,7 +2177,7 @@ export class TopologicalRouter {
 					}
 				}
 			} catch (err) {
-				console.warn(`[TopologicalRouter] 写入图元失败 (${name}):`, err);
+				console.warn(`[RRouter] 写入图元失败 (${name}):`, err);
 			}
 
 			// 每写 32 个图元让渲染器呼吸一次，实现动态刷新

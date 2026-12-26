@@ -147,7 +147,7 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 		);
 		return rules;
 	} catch (err) {
-		console.warn('[DRCRules] 获取 DRC 规则失败，使用默认值:', err);
+		console.warn('[RRouter] [DRCRules] 获取 DRC 规则失败，使用默认值:', err);
 		onLog?.('读取 DRC 规则失败，使用默认值', 'warn');
 		return { ...FALLBACK_DRC_RULES };
 	}

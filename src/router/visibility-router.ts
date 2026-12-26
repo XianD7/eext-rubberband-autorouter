@@ -914,7 +914,7 @@ async function routeBetweenEndpointsImpl(
 			pruneByTube(all, tube, kept, picked);
 			const subset = kept.concat(picked);
 			if ((globalThis as any).__RB_DEBUG__) {
-				console.log(`[VR][dbg] 管道级: 折线${tube.length}点 子集=${subset.length}`);
+				console.log(`[RRouter] [VR][dbg] 管道级: 折线${tube.length}点 子集=${subset.length}`);
 			}
 			const deadline = Date.now() + budgetMs;
 			(globalThis as any).__RB_PHASE__ = 'vr:solve';
@@ -946,7 +946,7 @@ async function routeBetweenEndpointsImpl(
 		if ((globalThis as any).__RB_DEBUG__) {
 			const wr = subset.filter(o => !o.blockerOnly).length;
 			const np = subset.filter(o => o.noPrune).length;
-			console.log(`[VR][dbg] 走廊级别${ei} expand=${expand}: 子集=${subset.length} 可绕=${wr} noPrune=${np}`);
+			console.log(`[RRouter] [VR][dbg] 走廊级别${ei} expand=${expand}: 子集=${subset.length} 可绕=${wr} noPrune=${np}`);
 		}
 
 		const deadline = Date.now() + budgetMs;
@@ -1088,7 +1088,7 @@ async function validatePrimsWithGrid(prims: RBPrimitive[], all: RBObstacle[], gr
 						const d = pointSegDist(o.x, o.y, pr.x1, pr.y1, pr.x2, pr.y2) - o.r;
 						if (d < wd) { wd = d; worst = o; }
 					}
-					console.log(`[VR] 线段被拒 #${i}: (${pr.x1.toFixed(0)},${pr.y1.toFixed(0)})→(${pr.x2.toFixed(0)},${pr.y2.toFixed(0)}) 侵入 ${worst?.group} @(${worst?.x.toFixed(0)},${worst?.y.toFixed(0)}) r=${worst?.r.toFixed(1)} 越界 ${(-wd).toFixed(2)}`);
+					console.log(`[RRouter] [VR] 线段被拒 #${i}: (${pr.x1.toFixed(0)},${pr.y1.toFixed(0)})→(${pr.x2.toFixed(0)},${pr.y2.toFixed(0)}) 侵入 ${worst?.group} @(${worst?.x.toFixed(0)},${worst?.y.toFixed(0)}) r=${worst?.r.toFixed(1)} 越界 ${(-wd).toFixed(2)}`);
 				}
 				return false;
 			}
@@ -1096,7 +1096,7 @@ async function validatePrimsWithGrid(prims: RBPrimitive[], all: RBObstacle[], gr
 			const startPt = { x: pr.cx! + pr.r! * Math.cos(pr.startAngle!), y: pr.cy! + pr.r! * Math.sin(pr.startAngle!) };
 			const selfIdx = grid.findSurface(startPt.x, startPt.y);
 			if (!arcOK(pr.cx, pr.cy, pr.r, pr.startAngle, pr.sweep, selfIdx)) {
-				if ((globalThis as any).__RB_VERBOSE__) console.log(`[VR] 弧被拒 #${i}: c=(${pr.cx.toFixed(0)},${pr.cy.toFixed(0)}) r=${pr.r.toFixed(1)}`);
+				if ((globalThis as any).__RB_VERBOSE__) console.log(`[RRouter] [VR] 弧被拒 #${i}: c=(${pr.cx.toFixed(0)},${pr.cy.toFixed(0)}) r=${pr.r.toFixed(1)}`);
 				return false;
 			}
 		}
@@ -1133,7 +1133,7 @@ async function solveMulti(
 			if (!isPathSolverFallbackAllowed()) {
 				if (!warnedNoSolver) {
 					warnedNoSolver = true;
-					console.warn('[WASM] 外部求解器未注册且禁止回退 TS —— 直接判无解（检查 dist/rb-solver.wasm 与初始化日志）');
+					console.warn('[RRouter] [WASM] 外部求解器未注册且禁止回退 TS —— 直接判无解（检查 dist/rb-solver.wasm 与初始化日志）');
 				}
 				return { ok: false, prims: [] };
 			}
@@ -1150,7 +1150,7 @@ async function solveMulti(
 				});
 				if (ext && ext.ok && ext.prims.length) return ext;
 			} catch (err) {
-				console.warn('[VR] 外部求解器失败，回退 TS 实现:', err);
+				console.warn('[RRouter] [WASM] 外部求解器失败，回退 TS 实现:', err);
 			}
 			// 外部求解器失败：是否回退 TS 由注册时给定（默认允许回退）
 			if (!isPathSolverFallbackAllowed()) return { ok: false, prims: [] };
@@ -1628,18 +1628,18 @@ async function solveMulti(
 	vrStats.sumN += n;
 	vrStats.pairsVisited += __pairsVisited;
 	if (__dbg) {
-		console.warn(`[VR-time] n=${n} S=${S} D=${D} 圆对=${__tPair}ms 终端=${__tTerm}ms 弧边=${__tArc}ms Dijkstra=${__tDij}ms 总=${__mark - __t0}ms 对=${__pairsVisited}/${__pairsAll}`);
+		console.warn(`[RRouter] [VR-time] n=${n} S=${S} D=${D} 圆对=${__tPair}ms 终端=${__tTerm}ms 弧边=${__tArc}ms Dijkstra=${__tDij}ms 总=${__mark - __t0}ms 对=${__pairsVisited}/${__pairsAll}`);
 	}
 
 	if (bestDst < 0) {
 		vrStats.failCalls++;
 		const total = nodes.length;
 		if ((globalThis as any).__RB_VERBOSE__) {
-			console.log(`[VR] 无路径: wrappable=${n} blockers=${blockers.length} nodes=${total} src=${S} dst=${D}`);
+			console.log(`[RRouter] [VR] 无路径: wrappable=${n} blockers=${blockers.length} nodes=${total} src=${S} dst=${D}`);
 		}
 		if ((globalThis as any).__RB_DEBUG__) {
 			// 诊断 1：src 终端的合法切线数（0 = 图内即被封死）
-			for (let i = 0; i < S; i++) console.log(`[VR][dbg] src#${i}(${nodes[i].x.toFixed(0)},${nodes[i].y.toFixed(0)}) 邻接=${nodes[i].adj.length}`);
+			for (let i = 0; i < S; i++) console.log(`[RRouter] [VR][dbg] src#${i}(${nodes[i].x.toFixed(0)},${nodes[i].y.toFixed(0)}) 邻接=${nodes[i].adj.length}`);
 			// 诊断 2：从 src 出发的 BFS 可达分量范围
 			const seen = new Array<boolean>(total).fill(false);
 			const q: number[] = [];
@@ -1652,7 +1652,7 @@ async function solveMulti(
 				mnx = Math.min(mnx, nodes[v].x); mxx = Math.max(mxx, nodes[v].x);
 				mny = Math.min(mny, nodes[v].y); mxy = Math.max(mxy, nodes[v].y);
 			}
-			console.log(`[VR][dbg] 可达=${q.length}/${total} 切点圆=${withCircle}/${n} bbox=(${mnx.toFixed(0)},${mny.toFixed(0)})→(${mxx.toFixed(0)},${mxy.toFixed(0)})`);
+			console.log(`[RRouter] [VR][dbg] 可达=${q.length}/${total} 切点圆=${withCircle}/${n} bbox=(${mnx.toFixed(0)},${mny.toFixed(0)})→(${mxx.toFixed(0)},${mxy.toFixed(0)})`);
 			// 诊断 3：直连线上压着的圆（按距离排序 top8，看是谁封的路）
 			const onLine = everything
 				.map((c, k) => ({ c, d: pointSegDist(c.x, c.y, nodes[0].x, nodes[0].y, nodes[S].x, nodes[S].y) }))
@@ -1660,7 +1660,7 @@ async function solveMulti(
 				.sort((a, b) => a.d - b.d)
 				.slice(0, 8);
 			for (const e of onLine) {
-				console.log(`[VR][dbg] 挡线: (${e.c.x.toFixed(0)},${e.c.y.toFixed(0)})r${e.c.r.toFixed(1)} net=${e.c.net ?? '-'} L${e.c.layer ?? '*'} block=${!!e.c.blockerOnly} noPrune=${!!e.c.noPrune} 距=${e.d.toFixed(1)}`);
+				console.log(`[RRouter] [VR][dbg] 挡线: (${e.c.x.toFixed(0)},${e.c.y.toFixed(0)})r${e.c.r.toFixed(1)} net=${e.c.net ?? '-'} L${e.c.layer ?? '*'} block=${!!e.c.blockerOnly} noPrune=${!!e.c.noPrune} 距=${e.d.toFixed(1)}`);
 			}
 		}
 		return { ok: false, prims: [] };

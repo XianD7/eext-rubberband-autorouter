@@ -141,7 +141,7 @@ export class RoutingOrchestrator {
 			if (failedNets.length === 0) break;
 
 			if (attempt < maxRetries - 1) {
-				console.log(`[Orchestrator] 第 ${attempt + 1} 轮完成，${failedNets.length} 个网络失败，准备重试...`);
+				console.log(`[RRouter] [Orchestrator] 第 ${attempt + 1} 轮完成，${failedNets.length} 个网络失败，准备重试...`);
 			}
 		}
 

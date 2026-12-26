@@ -568,29 +568,29 @@ export class ObstacleBypasser {
 		obstacles: Obstacle[],
 		excludeNet?: string
 	): Point[] | null {
-		console.log(`[Bypass] 开始生成绕行路径：(${start.x.toFixed(0)}, ${start.y.toFixed(0)}) -> (${end.x.toFixed(0)}, ${end.y.toFixed(0)})`);
+		console.log(`[RRouter] [Bypass] 开始生成绕行路径：(${start.x.toFixed(0)}, ${start.y.toFixed(0)}) -> (${end.x.toFixed(0)}, ${end.y.toFixed(0)})`);
 		
 		// 首先检查直接路径是否可行
 		if (this.isSegmentSafe(start, end, obstacles, excludeNet)) {
-			console.log('[Bypass] 直接路径安全，无需绕行');
+			console.log('[RRouter] [Bypass] 直接路径安全，无需绕行');
 			return [start, end];
 		}
 
 		// 找到阻挡的障碍物
 		const blocking = this.findIntersectingObstacles(start, end, obstacles, excludeNet);
-		console.log(`[Bypass] 找到 ${blocking.length} 个阻挡障碍物`);
+		console.log(`[RRouter] [Bypass] 找到 ${blocking.length} 个阻挡障碍物`);
 		
 		if (blocking.length === 0) {
-			console.log('[Bypass] 无障碍物，返回直接路径');
+			console.log('[RRouter] [Bypass] 无障碍物，返回直接路径');
 			return [start, end];
 		}
 		
 		// 记录阻挡的障碍物信息
 		blocking.forEach((obs, i) => {
 			if (obs.startX !== undefined) {
-				console.log(`  障碍物 ${i + 1}: 线段 (${obs.startX.toFixed(0)},${(obs.startY ?? 0).toFixed(0)}) -> (${(obs.endX ?? 0).toFixed(0)},${(obs.endY ?? 0).toFixed(0)})`);
+				console.log(`[RRouter] 障碍物 ${i + 1}: 线段 (${obs.startX.toFixed(0)},${(obs.startY ?? 0).toFixed(0)}) -> (${(obs.endX ?? 0).toFixed(0)},${(obs.endY ?? 0).toFixed(0)})`);
 			} else {
-				console.log(`  障碍物 ${i + 1}: 圆形 (${obs.x.toFixed(0)},${obs.y.toFixed(0)}) r=${obs.radius.toFixed(0)}`);
+				console.log(`[RRouter] 障碍物 ${i + 1}: 圆形 (${obs.x.toFixed(0)},${obs.y.toFixed(0)}) r=${obs.radius.toFixed(0)}`);
 			}
 		});
 
@@ -614,13 +614,13 @@ export class ObstacleBypasser {
 		}
 
 		if (bestTangentPath) {
-			console.log('[Bypass] 切线+圆弧绕行成功');
+			console.log('[RRouter] [Bypass] 切线+圆弧绕行成功');
 			return bestTangentPath;
 		}
 
 		// 尝试 2: 直角绕行 + 扩展
 		for (const dir of ['left', 'right'] as const) {
-			console.log(`[Bypass] 尝试${dir === 'left' ? '左' : '右'}侧绕行...`);
+			console.log(`[RRouter] [Bypass] 尝试${dir === 'left' ? '左' : '右'}侧绕行...`);
 			const isSegment = mainObstacle.startX !== undefined && mainObstacle.endX !== undefined;
 			const bypassFn = isSegment
 				? () => this.generateSegmentBypassPoints(start, end, mainObstacle, dir)
@@ -629,35 +629,35 @@ export class ObstacleBypasser {
 			if (points.length > 0) {
 				const path = [start, ...points, end];
 				if (this.isPathSafe(path, obstacles, excludeNet)) {
-					console.log(`[Bypass] ${dir === 'left' ? '左' : '右'}侧绕行成功`);
+					console.log(`[RRouter] [Bypass] ${dir === 'left' ? '左' : '右'}侧绕行成功`);
 					return path;
 				}
 				const expanded = this.expandBypassToAvoidAll(path, obstacles, excludeNet, mainObstacle, dir);
 				if (expanded && this.isPathSafe(expanded, obstacles, excludeNet)) {
-					console.log(`[Bypass] ${dir === 'left' ? '左' : '右'}侧扩展绕行成功`);
+					console.log(`[RRouter] [Bypass] ${dir === 'left' ? '左' : '右'}侧扩展绕行成功`);
 					return expanded;
 				}
-				console.log(`[Bypass] ${dir === 'left' ? '左' : '右'}侧绕行失败：路径不安全`);
+				console.log(`[RRouter] [Bypass] ${dir === 'left' ? '左' : '右'}侧绕行失败：路径不安全`);
 			}
 		}
 
 		// 如果单点绕行失败，尝试多点绕行
-		console.log('[Bypass] 尝试多点绕行...');
+		console.log('[RRouter] [Bypass] 尝试多点绕行...');
 		const multiPath = this.generateMultiPointBypass(start, end, obstacles, excludeNet);
 		if (multiPath) {
-			console.log('[Bypass] 多点绕行成功');
+			console.log('[RRouter] [Bypass] 多点绕行成功');
 			return multiPath;
 		}
 
 		// 最后手段：U 型大幅绕行
-		console.log('[Bypass] 尝试 U 型大幅绕行...');
+		console.log('[RRouter] [Bypass] 尝试 U 型大幅绕行...');
 		const uPath = this.generateUShapeBypass(start, end, obstacles, excludeNet);
 		if (uPath) {
-			console.log('[Bypass] U 型绕行成功');
+			console.log('[RRouter] [Bypass] U 型绕行成功');
 			return uPath;
 		}
 
-		console.log('[Bypass] 所有绕行尝试失败，返回 null');
+		console.log('[RRouter] [Bypass] 所有绕行尝试失败，返回 null');
 		return null;
 	}
 

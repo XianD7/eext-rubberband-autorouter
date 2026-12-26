@@ -148,7 +148,7 @@ export class DialogBridge {
 		try {
 			source.postMessage({ source: HOST_SOURCE, ...msg }, '*');
 		} catch (err) {
-			console.warn('[DialogBridge] 发送消息失败:', err);
+			console.warn('[RRouter] [DialogBridge] 发送消息失败:', err);
 		}
 	}
 

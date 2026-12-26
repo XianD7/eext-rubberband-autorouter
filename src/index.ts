@@ -51,7 +51,7 @@ export async function tightenExisting(): Promise<void> {
 	const router = new TopologicalRouter(
 		(p) => bridge.send('tighten', { type: 'progress', ...p }),
 		(msg, level) => {
-			console.log(`[Tighten][${level}] ${msg}`);
+			console.log(`[RRouter] [Tighten][${level}] ${msg}`);
 			if (level === 'error') showError(msg);
 		},
 		() => { /* stats 不用 */ },

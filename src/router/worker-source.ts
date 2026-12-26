@@ -35,7 +35,7 @@ export function createPlanningWorker(): Worker | null {
 		if (url) {
 			try { URL.revokeObjectURL(url); } catch { /* ignore */ }
 		}
-		console.warn('[Router] Worker 创建失败，回退主线程计算:', err);
+		console.warn('[RRouter] Worker 创建失败，回退主线程计算:', err);
 		return null;
 	}
 }

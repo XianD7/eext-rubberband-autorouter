@@ -5966,7 +5966,7 @@ export class PlanningEngine {
 			}
 		}
 		if (dbg && out.length === 0 && rayDiag.length) {
-			console.warn(`[viaSlot] ${netName} pad(${pad.x.toFixed(0)},${pad.y.toFixed(0)}) 射线全灭: ${rayDiag.join(' ')}`);
+			console.warn(`[RRouter] [viaSlot] ${netName} pad(${pad.x.toFixed(0)},${pad.y.toFixed(0)}) 射线全灭: ${rayDiag.join(' ')}`);
 		}
 		if (out.length === 0) {
 			const R = Math.max(150, (pad.radius + viaR) * 2 + 40);
@@ -6068,7 +6068,7 @@ export class PlanningEngine {
 					if (routerOk >= 3) break;
 				}
 				if (routerOk === 0) {
-					console.warn(`[viaSlot] ${netName} pad(${pad.x.toFixed(0)},${pad.y.toFixed(0)}) 网格全灭(含路由器兜底): ` +
+					console.warn(`[RRouter] [viaSlot] ${netName} pad(${pad.x.toFixed(0)},${pad.y.toFixed(0)}) 网格全灭(含路由器兜底): ` +
 						`own=${rej.own} pads=${rej.pads} via=${rej.via} R=${R.toFixed(0)}`);
 				}
 			}

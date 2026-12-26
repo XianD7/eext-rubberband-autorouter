@@ -189,7 +189,7 @@ export class ErrorHandler {
 				// 检查是否应该重试
 				if (attempt < this.retryConfig.maxRetries && this.isRetryable(details)) {
 					const delay = this.calculateRetryDelay(attempt);
-					console.log(`[ErrorHandler] 重试 ${attempt + 1}/${this.retryConfig.maxRetries}，延迟 ${delay}ms`);
+					console.log(`[RRouter] [ErrorHandler] 重试 ${attempt + 1}/${this.retryConfig.maxRetries}，延迟 ${delay}ms`);
 					await this.sleep(delay);
 				} else {
 					break;
