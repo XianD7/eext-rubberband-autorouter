@@ -43,7 +43,9 @@
 	html, body { height: 100%; }
 	body {
 		margin: 0;
-		font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+		font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+		font-synthesis: none;
+		-webkit-text-size-adjust: 100%;
 		color: var(--text);
 		background:
 			radial-gradient(760px 340px at -10% -10%, rgba(79, 124, 255, 0.18), transparent 60%),
@@ -72,12 +74,12 @@
 	.title-wrap { min-width: 0; }
 	h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
 	.subtitle {
-		margin: 1px 0 0; font-size: 10.5px; color: var(--muted);
+		margin: 1px 0 0; font-size: 11px; color: var(--muted);
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
 	.top-right { display: flex; align-items: center; gap: 5px; flex: none; }
 	.version {
-		font-size: 9.5px; font-weight: 650; color: var(--faint);
+		font-size: 10.5px; font-weight: 600; color: var(--faint);
 		background: var(--card); border: 1px solid var(--card-border);
 		padding: 4px 6px; border-radius: 7px;
 		white-space: nowrap;
@@ -107,7 +109,17 @@
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		font-variant-numeric: tabular-nums;
 	}
-	.stage { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+	.stage { font-size: 11px; font-weight: 600; color: var(--muted); }
+	/* 求解内核常驻状态（不被运行日志滚动/清理影响） */
+	.solver-chip {
+		font-size: 10.5px; font-weight: 600; color: var(--muted);
+		background: var(--card); border: 1px solid var(--card-border);
+		padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+		margin-left: auto; margin-right: 8px;
+	}
+	.solver-chip.ok { color: #047857; background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); }
+	.solver-chip.bad { color: #b91c1c; background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.35); }
+	.solver-chip.ts { color: var(--muted); }
 	.bar {
 		height: 7px; border-radius: 999px; background: var(--track);
 		overflow: hidden; position: relative;
@@ -136,18 +148,18 @@
 		padding: 4px 2px; text-align: center; min-width: 0;
 	}
 	.stat b {
-		display: block; font-size: 13px; font-weight: 800;
+		display: block; font-size: 14px; font-weight: 700;
 		font-variant-numeric: tabular-nums; letter-spacing: -0.3px;
 	}
 	.stat span {
-		display: block; margin-top: 1px; font-size: 8.5px; color: var(--faint); font-weight: 600;
+		display: block; margin-top: 1px; font-size: 10px; color: var(--faint); font-weight: 600;
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
 	.stat.rate {
 		background: linear-gradient(160deg, rgba(16, 185, 129, 0.14), var(--card) 70%);
 		border-color: rgba(16, 185, 129, 0.28);
 	}
-	.stat.rate b { color: var(--success); font-size: 14px; }
+	.stat.rate b { color: var(--success); font-size: 15px; }
 	.stat.rate.fly {
 		background: linear-gradient(160deg, rgba(79, 124, 255, 0.15), var(--card) 70%);
 		border-color: rgba(79, 124, 255, 0.30);
@@ -167,7 +179,7 @@
 	/* ── 日志 ── */
 	.log-head {
 		display: flex; align-items: center; justify-content: space-between;
-		font-size: 10px; font-weight: 700; letter-spacing: 0.5px;
+		font-size: 10.5px; font-weight: 700; letter-spacing: 0.4px;
 		color: var(--muted); text-transform: uppercase;
 		padding: 0 4px;
 	}
@@ -180,7 +192,7 @@
 		overflow-y: auto;
 		padding: 8px 10px;
 		font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
-		font-size: 10.5px; line-height: 1.5;
+		font-size: 11px; line-height: 1.55;
 		color: var(--log-text);
 		min-height: 72px;
 	}
@@ -200,7 +212,7 @@
 	footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 	.spacer { flex: 1; }
 	button {
-		font-family: inherit; font-size: 11px; font-weight: 650;
+		font-family: inherit; font-size: 11.5px; font-weight: 600;
 		border-radius: 8px; padding: 6px 9px;
 		cursor: pointer; border: 1px solid transparent;
 		transition: transform 0.12s ease, box-shadow 0.2s ease, opacity 0.2s ease;
@@ -248,20 +260,21 @@
 	<div class="progress-card">
 		<div class="progress-head">
 			<span class="percent" id="percent">0%</span>
+			<span class="solver-chip" id="solverChip">内核：检测中…</span>
 			<span class="stage" id="stage">准备中</span>
 		</div>
 		<div class="bar" id="bar"><div class="fill" id="fill"></div></div>
 	</div>
 
 	<div class="stats">
-		<div class="stat rate" title="已完整布通的网络 / 参与布线的网络总数">
+		<div class="stat rate" data-tip-zh="已完整布通的网络 / 参与布线的网络总数" data-tip-en="Fully routed nets / total nets to route">
 			<b id="rate">0%</b>
-			<span id="rateSub">布通 0/0</span>
+			<span id="rateSub">0/0</span>
 			<div class="rate-bar"><i id="rateFill"></i></div>
 		</div>
-		<div class="stat rate fly" title="已消除全部飞线的焊盘 / 参与布线的焊盘总数">
+		<div class="stat rate fly" data-tip-zh="已消除全部飞线的焊盘 / 参与布线的焊盘总数" data-tip-en="Pads with no remaining fly-lines / total pads to route">
 			<b id="flyRate">0%</b>
-			<span id="flyRateSub">飞线 0/0</span>
+			<span id="flyRateSub">0/0</span>
 			<div class="rate-bar"><i id="flyRateFill"></i></div>
 		</div>
 		<div class="stat"><b id="routed">0</b><span>已布</span></div>
@@ -293,6 +306,47 @@
 		var responded = false;
 
 		function $(id) { return document.getElementById(id); }
+
+		// 弹窗语言与 hover 提示（主线程在 begin 消息里带 lang）
+		var uiLang = (function () {
+			try { return (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en'; } catch (e) { return 'zh'; }
+		})();
+		function applyTips() {
+			var els = document.querySelectorAll('[data-tip-zh]');
+			for (var i = 0; i < els.length; i++) {
+				var zh = els[i].getAttribute('data-tip-zh');
+				var en = els[i].getAttribute('data-tip-en');
+				els[i].title = uiLang === 'en' ? (en || zh) : zh || '';
+			}
+		}
+
+		/** 求解内核状态条：wasm / failed / ts / pending（不受日志滚动、清空影响） */
+		function setSolverChip(state, fallbackAllowed, detail) {
+			var el = $('solverChip');
+			if (!el) return;
+			el.classList.remove('ok', 'bad', 'ts');
+			if (state === 'wasm') {
+				el.textContent = '内核：WASM ✅';
+				el.classList.add('ok');
+				el.title = uiLang === 'en'
+					? 'WASM solver kernel in use (visibility graph + Dijkstra run in WASM)'
+					: '正在使用 WASM 求解内核（切点图 + Dijkstra 由 WASM 执行）';
+			} else if (state === 'failed') {
+				el.textContent = '内核：WASM 未启用';
+				el.classList.add('bad');
+				var tail = fallbackAllowed === false
+					? (uiLang === 'en' ? 'falling back to TS is disabled' : '禁止回退 TS')
+					: (uiLang === 'en' ? 'falling back to TS' : '回退 TS 求解器');
+				el.title = (detail ? detail + ' · ' : '') + tail;
+			} else if (state === 'ts') {
+				el.textContent = '内核：TS';
+				el.classList.add('ts');
+				el.title = uiLang === 'en' ? 'Built-in TypeScript solver (compile-time switch)' : '编译期开关选择 TS 求解器';
+			} else {
+				el.textContent = '内核：检测中…';
+				el.title = '';
+			}
+		}
 
 		function post(msg) {
 			var payload = Object.assign({ source: 'rb-ui', dialog: 'progress' }, msg);
@@ -351,7 +405,7 @@
 			logCount++;
 			$('logCount').textContent = logCount + ' 条';
 			// 控制内存与渲染规模
-			while (box.children.length > 500) box.removeChild(box.firstChild);
+			while (box.children.length > 3000) box.removeChild(box.firstChild);
 			if (nearBottom) box.scrollTop = box.scrollHeight;
 		}
 
@@ -361,14 +415,14 @@
 			var routed = Number(stats.routedNets) || 0;
 			var rate = total > 0 ? Math.round((routed / total) * 100) : 0;
 			$('rate').textContent = rate + '%';
-			$('rateSub').textContent = '布通 ' + routed + '/' + total;
+			$('rateSub').textContent = routed + '/' + total;
 			$('rateFill').style.width = rate + '%';
 			// 飞线布通率：按焊盘统计，已消除全部飞线的焊盘 / 参与布线焊盘
 			var padsTotal = Number(stats.totalPads) || 0;
 			var padsRouted = Number(stats.routedPads) || 0;
 			var flyRate = padsTotal > 0 ? Math.round((padsRouted / padsTotal) * 100) : 0;
 			$('flyRate').textContent = flyRate + '%';
-			$('flyRateSub').textContent = '飞线 ' + padsRouted + '/' + padsTotal;
+			$('flyRateSub').textContent = padsRouted + '/' + padsTotal;
 			$('flyRateFill').style.width = flyRate + '%';
 			$('routed').textContent = String(routed);
 			$('failed').textContent = String(stats.failedNets || 0);
@@ -463,6 +517,8 @@
 
 			switch (data.type) {
 				case 'begin':
+					if (data.lang === 'zh' || data.lang === 'en') { uiLang = data.lang; applyTips(); }
+					setSolverChip('pending');
 					if (data.version) $('version').textContent = 'v' + data.version;
 					// 重新布线：把上一轮的完成态复位成运行态
 					finished = false;
@@ -502,6 +558,9 @@
 					if (finished) break;
 					setStats(data.stats);
 					break;
+				case 'solver':
+					setSolverChip(data.state, data.fallbackAllowed, data.message);
+					break;
 				case 'log':
 					if (finished && data.level !== 'error') break;
 					appendLog(data.level, data.message, data.time);
@@ -517,6 +576,7 @@
 			}
 		});
 
+		applyTips();
 		var tries = 0;
 		var handshake = setInterval(function () {
 			if (finished || tries++ > 12) { clearInterval(handshake); return; }

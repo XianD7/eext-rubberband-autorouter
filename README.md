@@ -2,6 +2,8 @@
 
 # 橡皮筋布线器
 
+**中文** · [English](#english)
+
 嘉立创 EDA 专业版（EasyEDA Pro）的 PCB 自动布线扩展。**纯本地算法，数据不出本机**，无需启动任何外部服务。
 
 提供两个独立功能：
@@ -155,13 +157,6 @@ Apache-2.0（见 [LICENSE](LICENSE)）。
 
 - Ruby PCB Router 核心算法
 
-
-## 相关链接
-
-- [嘉立创 EDA 官网](https://lceda.cn/)
-- [扩展开发文档](https://prodocs.lceda.cn/cn/api/guide/)
-- [问题反馈](https://github.com/easyeda/eext-rubberband-autorouter/issues)
-- [更新日志](./CHANGELOG.md)
 
 ---
 

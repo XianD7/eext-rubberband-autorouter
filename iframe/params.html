@@ -40,7 +40,9 @@
 	html, body { height: 100%; }
 	body {
 		margin: 0;
-		font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+		font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+		font-synthesis: none;
+		-webkit-text-size-adjust: 100%;
 		color: var(--text);
 		background:
 			radial-gradient(680px 300px at -10% -10%, rgba(79, 124, 255, 0.16), transparent 60%),
@@ -64,7 +66,7 @@
 		color: #fff;
 	}
 	h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
-	.hero p { margin: 1px 0 0; font-size: 10.5px; color: var(--muted); }
+	.hero p { margin: 1px 0 0; font-size: 11px; color: var(--muted); }
 	.hero-meta { display: flex; align-items: center; gap: 8px; }
 	.version-chip {
 		font-size: 10.5px; font-weight: 700; color: var(--muted);
@@ -86,7 +88,7 @@
 	.tabs { display: flex; gap: 6px; padding: 2px 12px 0; }
 	.tab {
 		flex: 1; min-width: 0; display: flex; align-items: center; justify-content: center; gap: 5px;
-		font-family: inherit; font-size: 11.5px; font-weight: 650;
+		font-family: inherit; font-size: 12px; font-weight: 600;
 		padding: 6px 8px; border-radius: 8px;
 		border: 1px solid var(--card-border); background: var(--card); color: var(--muted);
 		cursor: pointer; white-space: nowrap;
@@ -96,7 +98,7 @@
 		background: var(--accent-soft);
 	}
 	.tab .tab-count {
-		font-size: 9.5px; font-weight: 600; color: var(--faint);
+		font-size: 10px; font-weight: 600; color: var(--faint);
 		font-variant-numeric: tabular-nums;
 	}
 	.hidden { display: none !important; }
@@ -110,7 +112,7 @@
 	}
 	.pane {
 		flex: 1; min-height: 0;
-		display: flex; flex-direction: column; gap: 8px;
+		display: flex; flex-direction: column; gap: 6px;
 		overflow-y: auto;
 	}
 	#paneNet { overflow: hidden; }
@@ -125,7 +127,7 @@
 		border-radius: var(--radius);
 		box-shadow: var(--shadow);
 		backdrop-filter: blur(14px);
-		padding: 7px 11px 8px;
+		padding: 6px 10px 7px;
 		min-width: 0;
 		flex: none;
 	}
@@ -141,10 +143,6 @@
 	}
 	details.adv[open] > summary { margin-bottom: 2px; }
 	details.adv[open] > summary::after { transform: rotate(180deg); }
-	.adv-hint {
-		font-size: 9.5px; font-weight: 500; letter-spacing: 0;
-		text-transform: none; color: var(--faint);
-	}
 	.gnd-check {
 		display: flex; align-items: center; gap: 4px; flex: none;
 		font-size: 10.5px; font-weight: 600; color: var(--muted);
@@ -153,9 +151,9 @@
 	.gnd-check input { cursor: pointer; }
 	.section-title {
 		display: flex; align-items: center; gap: 7px;
-		font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
+		font-size: 11.5px; font-weight: 700; letter-spacing: 0.3px;
 		color: var(--muted); text-transform: uppercase;
-		margin-bottom: 2px;
+		margin-bottom: 1px;
 	}
 	.section-title .dot {
 		width: 6px; height: 6px; border-radius: 50%;
@@ -164,12 +162,12 @@
 	}
 	.section-title .spacer { flex: 1; }
 	.engine-radios {
-		display: flex; gap: 6px; margin: 6px 0 4px;
+		display: flex; gap: 6px; margin: 4px 0 1px;
 	}
 	.engine-radio {
 		flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
-		padding: 6px 4px; border: 1px solid var(--card-border); border-radius: 8px;
-		cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--muted);
+		padding: 5px 4px; border: 1px solid var(--card-border); border-radius: 8px;
+		cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted);
 		transition: all 0.15s;
 	}
 	.engine-radio input { accent-color: var(--accent); margin: 0; }
@@ -180,7 +178,7 @@
 	.engine-help {
 		width: 14px; height: 14px; border-radius: 50%;
 		border: 1px solid var(--card-border); color: var(--muted);
-		font-size: 9px; font-weight: 700; display: inline-flex;
+		font-size: 10px; font-weight: 700; display: inline-flex;
 		align-items: center; justify-content: center; cursor: help;
 		margin-left: auto;
 	}
@@ -195,13 +193,12 @@
 	.row {
 		display: grid; grid-template-columns: 1fr auto; gap: 10px;
 		align-items: center;
-		padding: 4px 0;
+		padding: 3px 0;
 		border-top: 1px dashed var(--card-border);
 	}
 	.row:first-of-type { border-top: 0; }
 	.row .label { min-width: 0; }
-	.row .label > span { display: block; font-size: 12px; font-weight: 600; }
-	.row .label > small { display: block; margin-top: 1px; font-size: 9.5px; color: var(--faint); line-height: 1.35; }
+	.row .label > span { display: block; font-size: 12.5px; font-weight: 600; }
 	.control { display: flex; align-items: center; gap: 8px; }
 
 	/* 滑杆 */
@@ -241,7 +238,7 @@
 		border: 1px solid rgba(79, 124, 255, 0.22);
 		background: var(--accent-soft);
 		color: var(--text);
-		font-size: 11.5px; font-weight: 650;
+		font-size: 12px; font-weight: 600;
 		padding: 5px 24px 5px 9px; border-radius: 8px;
 		cursor: pointer; outline: none;
 		background-image: linear-gradient(45deg, transparent 50%, var(--accent) 50%), linear-gradient(135deg, var(--accent) 50%, transparent 50%);
@@ -273,7 +270,7 @@
 	/* ── 布线层 ── */
 	.layer-row {
 		display: flex; align-items: center; gap: 8px;
-		padding: 4px 0;
+		padding: 3px 0;
 		border-top: 1px dashed var(--card-border);
 	}
 	.layer-row:first-of-type { border-top: 0; }
@@ -288,7 +285,7 @@
 		background: var(--track); border-radius: 6px; padding: 2px 6px;
 		font-family: "Cascadia Code", Consolas, monospace;
 	}
-	.layer-main { font-size: 9.5px; font-weight: 700; color: var(--accent); margin-left: auto; }
+	.layer-main { font-size: 10px; font-weight: 700; color: var(--accent); margin-left: auto; }
 	.hint {
 		margin-top: 4px; font-size: 10px; line-height: 1.45; color: var(--faint);
 	}
@@ -303,12 +300,12 @@
 		border: 1px solid var(--card-border);
 		background: var(--card);
 		color: var(--text);
-		font-family: inherit; font-size: 11px;
+		font-family: inherit; font-size: 12px;
 		padding: 5px 9px; border-radius: 8px; outline: none;
 	}
 	.search:focus { border-color: rgba(79, 124, 255, 0.45); }
 	button.mini {
-		font-family: inherit; font-size: 10px; font-weight: 650;
+		font-family: inherit; font-size: 11px; font-weight: 600;
 		padding: 5px 7px; border-radius: 7px;
 		border: 1px solid var(--card-border);
 		background: transparent; color: var(--muted);
@@ -328,18 +325,18 @@
 	.net-item:hover { background: var(--accent-soft); }
 	.net-item.hide { display: none; }
 	.net-name {
-		font-size: 11.5px; font-weight: 560;
+		font-size: 12px; font-weight: 500;
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
 	.tag {
-		font-size: 9px; font-weight: 700; padding: 1px 5px; border-radius: 999px;
+		font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 999px;
 		white-space: nowrap;
 	}
 	.tag.gnd { color: #b45309; background: rgba(245, 158, 11, 0.16); }
 	.tag.pwr { color: #b91c1c; background: rgba(239, 68, 68, 0.13); }
 	.tag.sig { color: var(--faint); background: var(--track); }
 	.net-pads {
-		font-size: 9.5px; color: var(--faint); font-variant-numeric: tabular-nums;
+		font-size: 10px; color: var(--faint); font-variant-numeric: tabular-nums;
 		min-width: 26px; text-align: right;
 	}
 	.empty { padding: 14px 4px; font-size: 11px; color: var(--faint); line-height: 1.6; }
@@ -347,12 +344,12 @@
 	/* ── 底部 ── */
 	footer {
 		display: flex; align-items: center; gap: 8px;
-		padding: 6px 12px 8px;
+		padding: 5px 12px 7px;
 		background: linear-gradient(to top, var(--bg) 55%, transparent);
 	}
 	.spacer { flex: 1; }
 	button {
-		font-family: inherit; font-size: 12px; font-weight: 650;
+		font-family: inherit; font-size: 12.5px; font-weight: 600;
 		border-radius: 9px; padding: 7px 12px;
 		cursor: pointer; border: 1px solid transparent;
 		transition: transform 0.12s ease, box-shadow 0.2s ease, opacity 0.2s ease;
@@ -430,22 +427,18 @@
 					<span class="engine-help" id="engineHelp" title="">?</span>
 				</div>
 
-				<div class="engine-radios">
+				<div class="engine-radios" id="engineRadios">
 					<label class="engine-radio"><input type="radio" name="engine" value="rrouter" checked><span>RRouter</span></label>
 					<label class="engine-radio"><input type="radio" name="engine" value="jrouter"><span>JRouter</span></label>
 					<label class="engine-radio"><input type="radio" name="engine" value="hrouter"><span>HRouter</span></label>
 				</div>
-				<small class="engine-hint" id="engineHint">插件自带引擎：实时预览 + 形态优化；布通率低时换 JRouter / HRouter</small>
 			</section>
 
-			<section class="card">
+			<section class="card" id="layerCard">
 				<div class="section-title"><span class="dot"></span>走线与层</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>走线宽度</span>
-						<small>越宽越难穿插；同时影响障碍外扩半径</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="同时影响障碍外扩半径，越宽越难穿插" data-tip-en="Also inflates obstacles — wider traces are harder to route">
+					<div class="label"><span>走线宽度</span></div>
 					<div class="control">
 						<input type="range" id="traceWidthMil" min="4" max="40" step="0.5">
 						<div class="num"><input type="number" id="traceWidthMilNum" min="4" max="40" step="0.5"><span>mil</span></div>
@@ -464,7 +457,6 @@
 					<span class="layer-name">底层</span>
 					<span class="layer-chip" id="layerBottomName">B.Cu</span>
 				</label>
-				<div class="hint" id="layerHint">双面板可用顶层 + 底层；关闭底层即单层布线。</div>
 			</section>
 
 			<details class="card adv" id="advBox">
@@ -472,33 +464,24 @@
 					<span class="dot"></span>高级设置
 				</summary>
 
-				<div class="row">
-					<div class="label">
-						<span>额外安全间距</span>
-						<small>在 DRC 之上再加余量；0 = 严格按 DRC</small>
-					</div>
+				<div class="row" data-tip-zh="在 DRC 最小间距之上再加的余量；0 = 严格按 DRC" data-tip-en="Extra margin on top of the DRC minimum; 0 = follow DRC strictly">
+					<div class="label"><span>额外间距</span></div>
 					<div class="control">
 						<input type="range" id="extraClearanceMil" min="0" max="20" step="0.5">
 						<div class="num"><input type="number" id="extraClearanceMilNum" min="0" max="20" step="0.5"><span>mil</span></div>
 					</div>
 				</div>
 
-				<div class="row">
-					<div class="label">
-						<span>出线额外余量</span>
-						<small>焊盘外再外扩；0 = 贴着焊盘出线</small>
-					</div>
+				<div class="row" data-tip-zh="焊盘边缘之外再保留的距离；0 = 贴着焊盘出线" data-tip-en="Extra distance beyond the pad edge; 0 = leave the pad at the minimum clearance">
+					<div class="label"><span>出线余量</span></div>
 					<div class="control">
 						<input type="range" id="escapeClearanceMil" min="0" max="40" step="1">
 						<div class="num"><input type="number" id="escapeClearanceMilNum" min="0" max="40" step="1"><span>mil</span></div>
 					</div>
 				</div>
 
-				<div class="row">
-					<div class="label">
-						<span>时间预算</span>
-						<small>到期停止剩余网络，已布保留</small>
-					</div>
+				<div class="row" data-tip-zh="全部网络与优化共用的总时长；到期停止剩余网络，已布走线保留" data-tip-en="Total time shared by routing and optimization; remaining nets stop when it expires, routed traces stay">
+					<div class="label"><span>时间预算</span></div>
 					<div class="control">
 						<select id="budgetSec">
 							<option value="600">10 分钟</option>
@@ -509,11 +492,8 @@
 					</div>
 				</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>网络排序</span>
-						<small>自动 = 短连接 → 信号 → 电源 → 地</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="自动 = 短连接 → 信号 → 电源 → 地（地网络最后布）" data-tip-en="Auto = short connections → signals → power → ground (ground last)">
+					<div class="label"><span>网络排序</span></div>
 					<div class="control">
 						<select id="netOrder">
 							<option value="auto" selected>自动规划</option>
@@ -526,11 +506,8 @@
 					</div>
 				</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>撕毁重布轮数</span>
-						<small>布不通时拆掉挡路网络重试</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="布不通时拆除挡路网络重试的轮数；0 = 关闭" data-tip-en="Rounds of ripping up blocking nets to retry; 0 = off">
+					<div class="label"><span>撕毁重布</span></div>
 					<div class="control">
 						<select id="ripupRounds">
 							<option value="0">关闭</option>
@@ -543,31 +520,22 @@
 					</div>
 				</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>实时预览</span>
-						<small>每网完成即写入；关闭则最后写入</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="每布完一个网络立即写入画布；关闭则全部完成后一次性写入" data-tip-en="Write each net to the canvas as soon as it is routed; off = write everything at the end">
+					<div class="label"><span>实时预览</span></div>
 					<div class="control">
 						<label class="switch"><input type="checkbox" id="livePreview" checked><span></span></label>
 					</div>
 				</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>最后凸包优化</span>
-						<small>布通后做端帽 / 圆角 / 拉紧</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="布通后做端帽 / 圆角 / 拉紧优化" data-tip-en="Cap ends / round corners / tighten after routing">
+					<div class="label"><span>凸包优化</span></div>
 					<div class="control">
 						<label class="switch"><input type="checkbox" id="finalOptimize" checked><span></span></label>
 					</div>
 				</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>过孔换层兜底</span>
-						<small>同层不通时打孔换层</small>
-					</div>
+				<div class="row rrouter-only" data-tip-zh="同层绕不过去时打孔换层（关闭底层后失效）" data-tip-en="Drop a via to switch layers when the same layer is blocked (inactive when Bottom is off)">
+					<div class="label"><span>过孔兜底</span></div>
 					<div class="control">
 						<label class="switch"><input type="checkbox" id="viaFallback" checked><span></span></label>
 					</div>
@@ -579,7 +547,7 @@
 			<section class="card nets">
 				<div class="tools">
 					<input class="search" id="netSearch" type="search" placeholder="搜索网络…" autocomplete="off">
-					<label class="gnd-check" title="默认不布地网络，保留其既有走线"><input type="checkbox" class="check" id="excludeGnd" checked><span>排除 GND</span></label>
+					<label class="gnd-check" data-tip-zh="默认不布地网络，保留其既有走线" data-tip-en="GND nets are skipped by default; their existing traces stay"><input type="checkbox" class="check" id="excludeGnd" checked><span>排除 GND</span></label>
 				</div>
 				<div class="tools tools-btns">
 					<button class="mini" id="selectAll" type="button">全选</button>
@@ -607,6 +575,21 @@
 <script>
 	(function () {
 		'use strict';
+
+		// 弹窗语言与 hover 提示：主线程在 defaults 消息里带 lang；未收到前按系统语言
+		var uiLang = (function () {
+			try {
+				return (navigator.language || '').toLowerCase().indexOf('zh') === 0 ? 'zh' : 'en';
+			} catch (e) { return 'zh'; }
+		})();
+		function applyTips() {
+			var els = document.querySelectorAll('[data-tip-zh]');
+			for (var i = 0; i < els.length; i++) {
+				var zh = els[i].getAttribute('data-tip-zh');
+				var en = els[i].getAttribute('data-tip-en');
+				els[i].title = uiLang === 'en' ? (en || zh) : zh || '';
+			}
+		}
 
 		var DEFAULTS = {
 			traceWidthMil: 10,
@@ -666,9 +649,16 @@
 				var bottomUsable = !!bottom && bottom.available !== false;
 				$('layerBottom').disabled = !bottomUsable;
 				$('layerBottom').checked = bottomUsable;
-				$('layerHint').textContent = bottomUsable
-					? '双面板可用顶层 + 底层；关闭底层即单层布线。'
-					: '单面板：仅顶层可布线，底层不可用。';
+				var layerCard = $('layerCard');
+				if (layerCard) {
+					layerCard.setAttribute('data-tip-zh', bottomUsable
+						? '双面板可用顶层 + 底层；关闭底层即单层布线。'
+						: '单面板：仅顶层可布线，底层不可用。');
+					layerCard.setAttribute('data-tip-en', bottomUsable
+						? 'Two-layer boards can use Top + Bottom; uncheck Bottom for single-layer routing.'
+						: 'Single-sided board: only the top layer can be routed; the bottom layer is unavailable.');
+					applyTips();
+				}
 				if (!bottomUsable) $('layerBottom').checked = false;
 			}
 
@@ -864,31 +854,40 @@
 					: [],
 				excludeGnd: $('excludeGnd').checked && !gndChecked,
 				netOrder: $('netOrder').value,
-				engine: (document.querySelector('input[name="engine"]:checked') || {}).value || 'rrouter'
+				engine: currentEngine()
 			};
 		}
 
-		// ── 引擎选择 ──────────────────────────────
+		// ── 引擎选择（提示文案随语言切换） ──────────────
 		var ENGINE_META = {
 			rrouter: {
-				hint: '插件自带引擎：实时预览 + 形态优化；布通率低时换 JRouter / HRouter',
-				title: 'RRouter：插件自带的橡皮筋引擎（逐网拓扑布线 + 拥挤协商 + 实时圆润）。常规板布通质量最好；密排连接器板布通率低时建议换 JRouter / HRouter。'
+				hintZh: '插件自带引擎：实时预览 + 形态优化；布通率低时换 JRouter / HRouter',
+				hintEn: 'Bundled engine: live preview + shape optimization; try JRouter / HRouter if completion is low',
+				titleZh: 'RRouter：插件自带的橡皮筋引擎（逐网拓扑布线 + 拥挤协商 + 实时圆润）。常规板布通质量最好；密排连接器板布通率低时建议换 JRouter / HRouter。',
+				titleEn: 'RRouter: bundled rubber-band engine (per-net topological routing + congestion negotiation + live rounding). Best on regular boards; on dense connector boards try JRouter / HRouter.'
 			},
 			jrouter: {
-				hint: 'EDA 内置引擎：布通率优先，完成后自动拉紧 / 圆润',
-				title: 'JRouter：EDA 内置自动布线引擎（布通率优先），密排连接器板更强；完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。'
+				hintZh: 'EDA 内置引擎：布通率优先，完成后自动拉紧 / 圆润',
+				hintEn: 'Built-in engine: completion first, auto-tighten + round after routing',
+				titleZh: 'JRouter：EDA 内置自动布线引擎（布通率优先），密排连接器板更强；完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。',
+				titleEn: 'JRouter: EasyEDA built-in auto-router (completion first), stronger on dense connector boards; the extension tightens + rounds the result. Some RRouter options do not apply.'
 			},
 			hrouter: {
-				hint: 'EDA 内置引擎：速度优先，完成后自动拉紧 / 圆润',
-				title: 'HRouter：EDA 内置自动布线引擎（速度优先），完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。'
+				hintZh: 'EDA 内置引擎：速度优先，完成后自动拉紧 / 圆润',
+				hintEn: 'Built-in engine: speed first, auto-tighten + round after routing',
+				titleZh: 'HRouter：EDA 内置自动布线引擎（速度优先），完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。',
+				titleEn: 'HRouter: EasyEDA built-in auto-router (speed first); the extension tightens + rounds the result. Some RRouter options do not apply.'
 			}
 		};
+		function currentEngine() {
+			return (document.querySelector('input[name="engine"]:checked') || {}).value || 'rrouter';
+		}
 		function setEngineUi(engine) {
 			var meta = ENGINE_META[engine] || ENGINE_META.rrouter;
-			var hint = document.getElementById('engineHint');
 			var help = document.getElementById('engineHelp');
-			if (hint) hint.textContent = meta.hint;
-			if (help) help.title = meta.title;
+			if (help) help.title = uiLang === 'en' ? meta.titleEn : meta.titleZh;
+			var radios = document.getElementById('engineRadios');
+			if (radios) radios.title = uiLang === 'en' ? meta.hintEn : meta.hintZh;
 			// RRouter 专属选项仅在 RRouter 下显示（内置引擎使用自身规则）
 			var rows = document.querySelectorAll('.rrouter-only');
 			for (var i = 0; i < rows.length; i++) {
@@ -1042,7 +1041,9 @@
 		var badge = $('versionBadge');
 		var placeholder = '__RB_' + 'VERSION__';
 		if (badge.textContent.indexOf(placeholder) >= 0) badge.textContent = 'v-dev';
+		applyTips();
 		applyOptions(defaults);
+		setEngineUi(currentEngine());
 		updateLayerState();
 	})();
 </script>

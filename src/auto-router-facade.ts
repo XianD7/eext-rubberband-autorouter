@@ -11,6 +11,7 @@ import * as extensionConfig from '../extension.json';
 import { TopologicalRouter } from './router/topological-router';
 import { fetchDRCRules, deriveDefaultOptions, DRCRules } from './router/drc-rules';
 import { DialogBridge } from './ui/dialog-bridge';
+import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './router/solver-config';
 import { Logger } from './utils/logger';
 import { showInfo, showSuccess, showError, showWarning } from './utils/toast';
 import {
@@ -23,6 +24,19 @@ import {
 const PARAMS_ID = 'params' as const;
 const PROGRESS_ID = 'progress' as const;
 
+/** 当前编辑器显示语言：'zh' | 'en'（弹窗内的 hover 提示按这个选文案） */
+async function currentUiLang(): Promise<'zh' | 'en'> {
+	try {
+		const cur = await (eda as any)?.sys_I18n?.getCurrentLanguage?.();
+		if (typeof cur === 'string' && cur) return cur.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+	} catch { /* ignore */ }
+	try {
+		const nav = (globalThis as any)?.navigator?.language;
+		if (typeof nav === 'string' && nav) return nav.toLowerCase().startsWith('zh') ? 'zh' : 'en';
+	} catch { /* ignore */ }
+	return 'zh';
+}
+
 export class AutoRouterFacade {
 	private router: TopologicalRouter | null = null;
 	private bridge = new DialogBridge();
@@ -31,6 +45,8 @@ export class AutoRouterFacade {
 	private progressVisible = false;
 	/** 最近一次使用的参数：重新布线 / 再次打开设置时复用 */
 	private lastOptions: RouterUiOptions | null = null;
+	/** 弹窗语言（打开进度窗前按编辑器当前语言设置） */
+	private uiLang: 'zh' | 'en' = 'zh';
 
 	isBusy(): boolean {
 		return this.busy;
@@ -38,10 +54,13 @@ export class AutoRouterFacade {
 
 	/** 菜单入口：读取 DRC 默认值并打开参数弹窗 */
 	async openSettings(): Promise<void> {
+		// 扩展 console 日志：打开参数窗时就打印当前求解内核配置，一眼确认编译开关/回退状态
+		console.log(`[WASM] 打开参数窗：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}`);
 		if (this.busy) {
 			await this.showProgress();
 			return;
 		}
+		const uiLang = await currentUiLang();
 
 		let drcDefaults: RouterUiOptions;
 		let drc: DRCRules;
@@ -63,12 +82,13 @@ export class AutoRouterFacade {
 				PARAMS_ID,
 				'/iframe/params.html',
 				372, // 与进度窗口同宽（原 880）：设置/网络改 tab 切换，避免遮挡画布
-				560,
+				600, // 精简文案后设置页完整显示无滚动条
 				'橡皮筋自动布线 · 布线',
 				{
 					onReady: (send) => {
 						send({
 							type: 'defaults',
+							lang: uiLang,
 							options: this.lastOptions ?? drcDefaults,
 							drc: {
 								traceWidthMil: drc.traceWidthMil,
@@ -118,6 +138,8 @@ export class AutoRouterFacade {
 		if (this.busy) return;
 		this.busy = true;
 		this.lastOptions = options;
+		this.uiLang = await currentUiLang();
+		console.log(`[WASM] 布线启动：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}（v${extensionConfig.version}）`);
 		showInfo('橡皮筋自动布线：开始布线');
 
 		// 进度窗口已存在时直接复用（避免关闭重开导致运行中被 onBeforeClose 取消）
@@ -172,6 +194,7 @@ export class AutoRouterFacade {
 						message,
 						time: Date.now(),
 					});
+					this.forwardSolverState(message);
 				},
 				(stats) => {
 					this.bridge.send(PROGRESS_ID, { type: 'stats', stats });
@@ -181,10 +204,25 @@ export class AutoRouterFacade {
 		return this.router;
 	}
 
+	/** 把求解内核状态同步到进度窗的常驻状态条（不受日志滚动/清空影响） */
+	private forwardSolverState(message: string): void {
+		let state: 'wasm' | 'failed' | 'ts' | null = null;
+		if (message.includes('WASM 求解内核：已加载启用')) state = 'wasm';
+		else if (message.includes('WASM 求解内核：读不到') || message.includes('WASM 求解内核：加载失败')) state = 'failed';
+		else if (message.includes('求解内核：TS')) state = 'ts';
+		if (!state) return;
+		this.bridge.send(PROGRESS_ID, {
+			type: 'solver',
+			state,
+			fallbackAllowed: state === 'wasm' ? true : WASM_FALLBACK_TO_TS,
+		});
+	}
+
 	private beginMessage(options: RouterUiOptions): Record<string, unknown> {
 		return {
 			type: 'begin',
 			version: extensionConfig.version,
+			lang: this.uiLang,
 			options,
 			startedAt: Date.now(),
 			stats: this.emptyStats(),

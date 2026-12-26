@@ -29,6 +29,7 @@ import {
 import { createPlanningWorker, isWorkerSupported } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
 import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './solver-config';
+import { setPathSolver } from './path-solver';
 import {
 	RouterUiOptions, RouteStats, RouteSummary, BoardInspection,
 } from '../types/router-params';
@@ -341,6 +342,9 @@ export class TopologicalRouter {
 	}> {
 		this.shouldCancel = false;
 		this.tightening = true;
+		// 主线程回退路径（无 Worker 环境）同样遵守回退策略；Worker 内的求解器状态
+		// 由 Worker 自己的 init-wasm 握手设定（同一模块在主线程/Worker 各有一份实例）。
+		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
 		try {
 			this.onProgress?.({ stage: '读取规则', percentage: 5, message: '正在读取 DRC 规则与画布几何...' });
 			// 用板子真实规则；每段回写用其真实线宽（见 splitRunByWidth），不再强制 10mil
@@ -479,8 +483,8 @@ export class TopologicalRouter {
 					faultCheck();
 					return primitiveIdOf(await eda.pcb_PrimitiveArc.create(net, layer, sx, sy, ex, ey, deg, width));
 				},
-				deleteLines: (ids) => eda.pcb_PrimitiveLine.delete(ids),
-				deleteArcs: (ids) => eda.pcb_PrimitiveArc.delete(ids),
+				deleteLines: (ids) => this.deleteExisting('pcb_PrimitiveLine', ids),
+				deleteArcs: (ids) => this.deleteExisting('pcb_PrimitiveArc', ids),
 				// getAll(net) 按网过滤：真机 4.1.99 上观察到的行为（e2e 按网读、得到的就是该网图元，≈14ms），非文档保证；
 				// readNetCopper 会再按 net 字段过滤一遍兜底（客户端若忽略参数返回全板，结果仍正确，只是更慢）
 				listLines: async (net) => ((await eda.pcb_PrimitiveLine.getAll(net)) ?? []).filter((x: any) => String(x?.net ?? '') === net),
@@ -1065,6 +1069,8 @@ export class TopologicalRouter {
 		if (this.isRouting) throw new Error('布线正在进行中');
 		this.isRouting = true;
 		this.shouldCancel = false;
+		// 主线程回退路径（无 Worker 环境）同样遵守回退策略：WASM 模式禁回退时不静默走 TS
+		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
 		this.startedAt = Date.now();
 		this.currentOptions = options;
 		this.worker = null;
@@ -1452,6 +1458,9 @@ export class TopologicalRouter {
 				message: options.livePreview ? '正在规划并实时写入走线...' : '正在规划走线...',
 			});
 
+			if (RROUTER_SOLVER !== 'wasm') {
+				this.onLog?.('求解内核：TS（编译期开关）', 'info');
+			}
 			const worker = createPlanningWorker();
 			let result: PlanningResult;
 			if (worker) {
@@ -1852,26 +1861,53 @@ export class TopologicalRouter {
 		this.emitStats();
 	}
 
+	/**
+	 * 按 id 删除图元前先剔除画布上已不存在的 id。
+	 *
+	 * EDA 在 create 同网铜时会就地合并/拆分走线，之前记录的旧 id 会失效；
+	 * 直接把这些 id 传给 delete() 会抛 `PcbApiError [PRIMITIVE_NOT_FOUND]`
+	 * （真机实测：布线过程中反复报「以下导线不存在…可能已被删除」）。
+	 * 先用 get(ids) 查回真实存在的图元再删，避免触发该错误。
+	 * 返回实际删除的条数；查询/删除失败只 warn 不抛（后续有按网络扫描兜底）。
+	 */
+	private async deleteExisting(
+		cls: 'pcb_PrimitiveLine' | 'pcb_PrimitiveArc' | 'pcb_PrimitiveVia',
+		ids: string[],
+	): Promise<number> {
+		if (!ids.length) return 0;
+		const api: any = (eda as any)?.[cls];
+		if (!api || typeof api.delete !== 'function') return 0;
+		let exist = ids;
+		try {
+			if (typeof api.get === 'function') {
+				const found = await api.get(ids);
+				const arr = Array.isArray(found) ? found : (found ? [found] : []);
+				const have = new Set<string>();
+				for (const o of arr) {
+					const id = o?.primitiveId ?? (typeof o?.getState_PrimitiveId === 'function' ? o.getState_PrimitiveId() : undefined);
+					if (typeof id === 'string' && id) have.add(id);
+				}
+				exist = ids.filter((id) => have.has(id));
+			}
+		} catch { /* get 不可用/失败：按原 id 集合删，失败由下面 catch 吞掉 */ }
+		if (!exist.length) return 0;
+		try {
+			await api.delete(exist);
+			return exist.length;
+		} catch (err) {
+			console.warn(`[TopologicalRouter] 删除 ${cls} 失败:`, err);
+			return 0;
+		}
+	}
+
 	/** 删除某网络已写入画布的全部图元（ID 批量删除 + 按网络扫描兜底） */
 	private async deleteNet(name: string): Promise<void> {
 		const rec = this.netPrimIds.get(name);
 		this.netPrimIds.delete(name);
 		if (rec) {
-			try {
-				if (rec.lines.length) await eda.pcb_PrimitiveLine.delete(rec.lines);
-			} catch (err) {
-				console.warn('[TopologicalRouter] 删除走线失败:', err);
-			}
-			try {
-				if (rec.arcs.length) await eda.pcb_PrimitiveArc.delete(rec.arcs);
-			} catch (err) {
-				console.warn('[TopologicalRouter] 删除圆弧失败:', err);
-			}
-			try {
-				if (rec.vias.length) await eda.pcb_PrimitiveVia.delete(rec.vias);
-			} catch (err) {
-				console.warn('[TopologicalRouter] 删除过孔失败:', err);
-			}
+			if (rec.lines.length) await this.deleteExisting('pcb_PrimitiveLine', rec.lines);
+			if (rec.arcs.length) await this.deleteExisting('pcb_PrimitiveArc', rec.arcs);
+			if (rec.vias.length) await this.deleteExisting('pcb_PrimitiveVia', rec.vias);
 		}
 		if (!rec && !this.touchedNets.has(name)) return;
 
