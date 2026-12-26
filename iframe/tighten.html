@@ -58,8 +58,8 @@
 		70% { box-shadow: 0 0 0 8px rgba(79, 124, 255, 0); }
 		100% { box-shadow: 0 0 0 0 rgba(79, 124, 255, 0); }
 	}
-	h1 { margin: 0; font-size: 12.5px; font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-	.timer { font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
+	h1 { margin: 0; font-size: 12.5px; font-weight: 400; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.timer { font-size: 10.5px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
 
 	.progress-card {
 		background: var(--card); border: 1px solid var(--card-border);
@@ -67,12 +67,12 @@
 	}
 	.head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
 	.percent {
-		font-size: 17px; font-weight: 800; letter-spacing: -0.4px;
+		font-size: 17px; font-weight: 400; letter-spacing: -0.4px;
 		background: linear-gradient(135deg, var(--accent), var(--accent2));
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		font-variant-numeric: tabular-nums;
 	}
-	.stage { font-size: 10.5px; font-weight: 600; color: var(--muted); }
+	.stage { font-size: 10.5px; font-weight: 400; color: var(--muted); }
 	.bar { height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 	.fill {
 		height: 100%; width: 0%; border-radius: 999px;
@@ -84,12 +84,13 @@
 		white-space: normal; word-break: break-word;
 		max-height: 4.05em; overflow: hidden;
 	}
-	.stats { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 10.5px; color: var(--muted); padding: 0 1px; }
+	.stats { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 10.5px; font-weight: 400; color: var(--muted); padding: 0 1px; }
+	.stats b { font-weight: 400; }
 	.stats b { color: var(--text); font-variant-numeric: tabular-nums; }
 	.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: auto; }
 	.foot .hint { flex: 1 1 100%; font-size: 10px; line-height: 1.3; color: var(--faint); }
 	button {
-		font: inherit; font-size: 11.5px; font-weight: 600; width: 100%;
+		font: inherit; font-size: 11.5px; font-weight: 400; width: 100%;
 		padding: 5px 10px; border-radius: 7px; cursor: pointer;
 		border: 1px solid var(--card-border); background: var(--card); color: var(--text);
 	}
