@@ -1,4 +1,4 @@
-<p align="center"><img src="images/logo.png" width="112" alt="橡皮筋布线器" /></p>
+
 
 # 橡皮筋布线器
 
@@ -39,6 +39,14 @@
 3. 选择下载的 `.eext` 文件
 4. 安装完成后，PCB 菜单栏“高级”菜单下会出现 **橡皮筋布线器**
 
+### 从源码安装（开发模式）
+
+```bash
+git clone https://github.com/easyeda/eext-rubberband-autorouter.git
+cd eext-rubberband-autorouter
+npm install
+npm run build
+```
 
 然后在嘉立创 EDA 中选择 **扩展管理 → 从本地文件夹安装**，选择项目根目录。
 
@@ -154,3 +162,167 @@ Apache-2.0（见 [LICENSE](LICENSE)）。
 - [扩展开发文档](https://prodocs.lceda.cn/cn/api/guide/)
 - [问题反馈](https://github.com/easyeda/eext-rubberband-autorouter/issues)
 - [更新日志](./CHANGELOG.md)
+
+---
+
+# English
+
+**Rubberband Router** — a PCB auto-routing extension for EasyEDA Pro (JLCEDA Pro). **Pure local algorithm, your data never leaves your machine**; no external service required.
+
+It provides two independent features:
+
+| Feature | Purpose |
+|---|---|
+| **Start Routing** | Route the whole PCB from scratch (choose RRouter / JRouter / HRouter engines) |
+| **Tighten Existing Routing** | Apply rubber-band tightening + rounded corners to existing traces while keeping connectivity unchanged |
+
+---
+
+## Features
+
+- **Three routing engines**: RRouter (bundled, per-net topological routing) and EasyEDA's built-in JRouter / HRouter — switch with one click
+- **Live visibility**: traces are written to the canvas as they're routed; progress, net completion rate, fly-line (pad) completion rate and logs update in real time
+- **Stop anytime**: stopping or closing the progress window keeps the traces already written and never damages the canvas
+- **DRC guard**: results are checked against the board's DRC rules — better to leave a net unrouted than to leave a clearance violation
+- **Single-layer first**: traces stay on the same layer whenever possible, switching layers by via only when necessary; via clearances are checked against real pad/trace shapes
+- **Rip-up and reroute**: blocked nets are ripped up and retried, with multiple rounds supported
+- **Partial connectivity kept**: if one connection in a net fails, the connections already routed stay
+- **Tighten & round**: tightens existing traces with rounded corners; built-in engines run this automatically after routing
+
+## Installation
+
+### From the EasyEDA Pro Extension Manager
+
+1. Open JLCEDA Pro and choose **Extension Manager** from the top menu
+2. Search for **橡皮筋布线器 (Rubberband Router)** and click Install
+3. After installation, **橡皮筋布线器** appears under the **Advanced** menu in the PCB menu bar
+
+### From a `.eext` file
+
+1. Download the latest `rubberband-autorouter_v*.eext` from [https://jlc-ext.com/item/oshwhub/rubberband-autorouter](https://jlc-ext.com/item/oshwhub/rubberband-autorouter)
+2. Open EasyEDA Pro → **Extension Manager** → **Install from local**
+3. Select the downloaded `.eext` file
+4. After installation, **橡皮筋布线器** appears under the **Advanced** menu in the PCB menu bar
+
+### From source (development mode)
+
+```bash
+git clone https://github.com/easyeda/eext-rubberband-autorouter.git
+cd eext-rubberband-autorouter
+npm install
+npm run build
+```
+
+Then in EasyEDA Pro choose **Extension Manager → Install from local folder** and pick the project root.
+
+## Usage
+
+### Start Routing
+
+1. Open a PCB document
+2. Menu bar → **橡皮筋布线器** → **开始布线...** (Start Routing...)
+3. The dialog has two tabs:
+   - **Settings**: routing engine, trace width and routing layers; open **Advanced Settings** for more options
+   - **Nets**: choose which nets to route; GND is excluded by default (uncheck "Exclude GND" or tick it manually to include it)
+4. Click **Start Routing**. The progress window shows progress, net / fly-line completion rates, statistics and logs. You can **Stop** at any time, and closing the window also stops routing (traces already written stay)
+5. When finished, click **Rerun** (same options) or **Settings** (change options and run again)
+
+### Tighten Existing Routing
+
+1. Open a PCB that already has routed traces
+2. Menu bar → **橡皮筋布线器** → **拉紧已有布线...** (Tighten Existing Routing...)
+3. Traces are tightened and rounded segment by segment; the window shows progress, improved segments and length saved in real time
+4. Closing the window while running stops the job (already-written parts stay)
+
+### Routing Engines
+
+| Engine | Source | Best for | Behaviour |
+|---|---|---|---|
+| **RRouter** (default) | Bundled | Regular boards, trace quality matters | Per-net topological routing, rounded as it goes, supports all options |
+| **JRouter** | EasyEDA built-in | Dense connector boards, completion rate first | Calls EasyEDA's auto-router, then tightens + rounds the result |
+| **HRouter** | EasyEDA built-in | Speed | EasyEDA's speed-first engine, then tightens + rounds the result |
+
+When JRouter / HRouter is selected, options that only apply to RRouter are hidden automatically (built-in engines use their own rules).
+
+### Options
+
+**Common (Settings tab)**
+
+| Option | Default | Description |
+|---|---|---|
+| Routing engine | RRouter | See the table above; hover the `?` next to the engine for details |
+| Trace width | 10 mil | RRouter only. Trace width; also inflates obstacles — wider is harder to route |
+| Routing layers | Top + Bottom | Top is always enabled; disabled automatically on single-sided boards; uncheck Bottom for single-layer routing |
+| Nets | All (GND excluded) | Tick nets in the **Nets** tab; unticked nets stay untouched and still act as obstacles |
+
+**Advanced (collapsed by default)**
+
+| Option | Default | Description |
+|---|---|---|
+| Extra clearance | 0 mil | Extra margin on top of the DRC minimum; 0 = follow DRC strictly |
+| Escape clearance | 0 mil | Extra distance beyond the pad edge; 0 = leave the pad right at the minimum clearance |
+| Time budget | 30 min | Total time shared by routing and optimization; remaining nets stop when it expires, routed traces stay |
+| Net order | Auto | Auto = short connections → signals → power → ground (ground last) |
+| Rip-up rounds | 3 | RRouter only. How many rounds of ripping up blocking nets to retry; 0 = off |
+| Live preview | On | RRouter only. Write each net to the canvas as soon as it's routed; off = write everything at the end |
+| Final optimization | On | RRouter only. Cap ends / round corners / tighten after routing |
+| Via fallback | On | RRouter only. Drop a via to switch layers when the same layer is blocked (inactive when Bottom is off) |
+
+## FAQ
+
+**Q: The completion rate is low. What can I do?**
+
+Try in order: ① check the log — when RRouter's completion rate is low it suggests switching engines; **JRouter / HRouter** are often much better on dense connector boards; ② increase "Rip-up rounds"; ③ keep "Via fallback" on for two-layer boards; ④ reduce layout density or pre-route critical nets such as differential pairs and clocks by hand.
+
+**Q: Why do traces take detours?**
+
+Traces must respect DRC clearances and avoid pads, traces and the board outline; a via is only added when the same layer is truly blocked. Keep "Final optimization" on.
+
+**Q: What are the small dots on the canvas? Test points?**
+
+No. The extension never places test points; the dots are **vias** (layer changes), placed only outside pads and checked against DRC clearances.
+
+**Q: Are 4+ layer boards supported?**
+
+Only the top and bottom layers are used for now (two-layer boards are fully verified); inner layers are not routed yet. The bottom layer is disabled automatically on single-sided boards.
+
+**Q: Does "Tighten Existing Routing" change electrical connectivity?**
+
+No. It only optimizes existing trace geometry (straightening + rounding) while keeping every net's connectivity and width; failed writes roll back automatically, leaving no half-written work.
+
+**Q: How is this different from FreeRouting?**
+
+No external service — install and go; it reads/writes the EasyEDA Pro canvas and DRC rules directly; it can use EasyEDA's built-in engines and tighten/round their results automatically.
+
+---
+
+## Development
+
+Architecture, invariants and debugging notes for developers are in [AGENTS.md](AGENTS.md); the solver ABI contract is in [docs/WASM-SOLVER-ABI.md](docs/WASM-SOLVER-ABI.md); history is in [CHANGELOG.md](CHANGELOG.md).
+
+```bash
+npm install
+npm run watch       # watch build (dev)
+npm run build       # build + package .eext (does not change the version; bump extension.json version manually for release)
+npm run build:dev   # test package: version gets a -MMDDHHmm suffix (e.g. 0.1.0-12262355)
+npm run package     # package .eext only
+npm test            # run all tests
+npm run build:wasm  # compile the WASM solver kernel (skipped when moon is not installed)
+```
+
+Tech stack: TypeScript + esbuild; geometry planning runs in a Web Worker; the core visibility-graph solver supports two kernels — TypeScript and WASM (MoonBit source in `wasm/`) — selected by the compile-time switch in `src/router/solver-config.ts`.
+
+## License
+
+Apache-2.0 (see [LICENSE](LICENSE)).
+
+## Acknowledgements
+
+- Ruby PCB Router core algorithm
+
+## Links
+
+- [EasyEDA Official Site](https://lceda.cn/)
+- [Extension Development Docs](https://prodocs.lceda.cn/cn/api/guide/)
+- [Issues](https://github.com/easyeda/eext-rubberband-autorouter/issues)
+- [Changelog](./CHANGELOG.md)
