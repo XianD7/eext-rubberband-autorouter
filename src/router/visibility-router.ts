@@ -21,7 +21,7 @@
 import {
 	RBObstacle, RBPrimitive, capsuleToCircles, pointSegDist, dist,
 } from './rubberband-engine';
-import { getPathSolver } from './path-solver';
+import { getPathSolver, isPathSolverFallbackAllowed } from './path-solver';
 
 export interface RouteConnectionResult {
 	ok: boolean;
@@ -1139,6 +1139,8 @@ async function solveMulti(
 			} catch (err) {
 				console.warn('[VR] 外部求解器失败，回退 TS 实现:', err);
 			}
+			// 外部求解器失败：是否回退 TS 由注册时给定（默认允许回退）
+			if (!isPathSolverFallbackAllowed()) return { ok: false, prims: [] };
 		}
 	}
 	// 分相计时（__RB_DEBUG__ 时输出）：定位单次求解的耗时大头

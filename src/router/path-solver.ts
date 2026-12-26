@@ -40,15 +40,30 @@ export interface PathSolveRequest {
 export type PathSolver = (req: PathSolveRequest) => Promise<CandidateRouteResult>;
 
 let current: PathSolver | null = null;
+let fallbackAllowed = true;
 
-/** 注册外部求解器；传 null 注销（回到纯 TS 实现） */
-export function setPathSolver(solver: PathSolver | null): void {
+/**
+ * 注册外部求解器；传 null 注销（回到纯 TS 实现）。
+ *
+ * @param solver 求解器，null 表示注销
+ * @param opts.allowFallback 外部求解器失败（无解/异常）时是否回退 TS 实现。
+ *        默认 true（过渡期：WASM 出问题不中断布线）。
+ *        设为 false 时外部失败直接判无解 —— 用于验证「WASM 全程接管」。
+ *        TS 实现删除后，回退分支与本选项一并消失。
+ */
+export function setPathSolver(solver: PathSolver | null, opts?: { allowFallback?: boolean }): void {
 	current = solver;
+	if (opts && typeof opts.allowFallback === 'boolean') fallbackAllowed = opts.allowFallback;
 }
 
 /** 取当前注册的外部求解器（无则 null） */
 export function getPathSolver(): PathSolver | null {
 	return current;
+}
+
+/** 外部求解器失败时是否允许回退 TS 实现 */
+export function isPathSolverFallbackAllowed(): boolean {
+	return fallbackAllowed;
 }
 
 export type { CandidateRouteResult, RouteEndpoint, RBObstacle, RBPrimitive };

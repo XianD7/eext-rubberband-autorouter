@@ -11,6 +11,9 @@
 
 import { PlanningEngine, PlanningInput, PlanningResult } from '../router/planning-engine';
 import { runTightenJob, TightenJobInput } from '../router/tighten-job';
+import { instantiateWasmSolver } from '../router/wasm-solver';
+import { setPathSolver } from '../router/path-solver';
+import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from '../router/solver-config';
 
 interface PlanMessage {
 	type: 'plan';
@@ -21,14 +24,22 @@ interface CancelMessage {
 	type: 'cancel';
 }
 
+interface InitWasmMessage {
+	type: 'init-wasm';
+	/** .wasm 字节（主线程用 eda.sys_FileSystem.getExtensionFile 读好后传来） */
+	bytes: ArrayBuffer;
+}
+
 type TightenMessage = TightenJobInput;
 
-type IncomingMessage = PlanMessage | CancelMessage | TightenMessage;
+type IncomingMessage = PlanMessage | CancelMessage | TightenMessage | InitWasmMessage;
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const ctx = self as any;
 const engine = new PlanningEngine();
 let cancelled = false;
+/** WASM 求解器句柄；null = 未加载或加载失败（走 TS 实现） */
+let wasmSolver: Awaited<ReturnType<typeof instantiateWasmSolver>> = null;
 
 function safeError(err: unknown): string {
 	if (err instanceof Error) return err.message;
@@ -54,6 +65,35 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 	if (msg.type === 'cancel') {
 		cancelled = true;
 		engine.cancel();
+		return;
+	}
+
+	// WASM 求解内核加载：编译期开关选了 'wasm' 才启用
+	if (msg.type === 'init-wasm') {
+		try {
+			if (RROUTER_SOLVER !== 'wasm') {
+				// 编译期开关选了 TS：收到 wasm 字节也不启用（防止手工/遗留消息误开）
+				wasmSolver = null;
+				setPathSolver(null);
+				ctx.postMessage({ type: 'wasm-ready', ok: false, error: '编译期开关为 ts，未启用 WASM 求解器' });
+				return;
+			}
+			wasmSolver = await instantiateWasmSolver(new Uint8Array(msg.bytes));
+			if (wasmSolver) {
+				setPathSolver((req) => wasmSolver!.solve(req), { allowFallback: WASM_FALLBACK_TO_TS });
+				ctx.postMessage({ type: 'wasm-ready', ok: true });
+			} else {
+				setPathSolver(null);
+				ctx.postMessage({ type: 'wasm-ready', ok: false, error: 'WASM 模块加载失败（缺导出或实例化异常）' });
+			}
+		} catch (err) {
+			wasmSolver = null;
+			setPathSolver(null);
+			ctx.postMessage({
+				type: 'wasm-ready', ok: false,
+				error: err instanceof Error ? err.message : String(err),
+			});
+		}
 		return;
 	}
 
