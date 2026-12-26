@@ -29,7 +29,7 @@ const VIA_WALL_EXTRA = 1.2;
 import { buildExitCandidates, routePadEdge, stubFeasible, PadTerminal } from './edge-router';
 import { gridRoute, GridPrim } from './grid-router';
 import { negotiatedGridRoute, NGPad, NGStatic, NGFixed, NGSeg } from './negotiated-grid';
-import { DRCRules } from './drc-rules';
+import { DRCRules, traceWidthForNet, viaSizeForNet, maxTraceWidth } from './drc-rules';
 import { SpatialGrid, ObstacleIndex } from './spatial-index';
 
 // ─────────────────────────────────────────────
@@ -338,6 +338,24 @@ function primsSeqEqual(a: RenderedPrim[], b: RenderedPrim[]): boolean {
 
 export class PlanningEngine {
 	private drc!: DRCRules;
+
+	/** 该网络的走线宽度（设计规则网络规则优先，否则全局默认） */
+	private netW(net?: string | null): number { return traceWidthForNet(this.drc, net); }
+	/** 该网络的过孔尺寸（设计规则网络规则优先，否则 DRC Via Size 默认） */
+	private netVia(net?: string | null): { dia: number; hole: number } { return viaSizeForNet(this.drc, net); }
+	/** 全局最大走线宽度：与网络无关的障碍外扩保守量 */
+	private maxW(): number { return maxTraceWidth(this.drc); }
+	/** 全局最大过孔尺寸：多网共享规则（协商网格/焊盘禁孔）的保守量 */
+	private maxVia(): { dia: number; hole: number } {
+		const base = viaSizeForNet(this.drc, null);
+		let dia = base.dia, hole = base.hole;
+		for (const n of Object.keys((this.drc as any)?.netSizing ?? {})) {
+			const v = viaSizeForNet(this.drc, n);
+			if (v.dia > dia) dia = v.dia;
+			if (v.hole > hole) hole = v.hole;
+		}
+		return { dia, hole };
+	}
 	private allPads: EnginePad[] = [];
 	private staticObstacles: RBObstacle[] = [];
 	private padShapes: Record<string, PadShape> = {};
@@ -577,7 +595,7 @@ export class PlanningEngine {
 				if (this.routedOrder.includes(net.name)) continue;
 				const solo = await this.soloRoute(net);
 				if (!solo) continue;
-				const laneR = this.drc.traceWidthMil / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + 2;
+				const laneR = this.maxW() / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + 2;
 				for (const p of solo.prims) {
 					if (p.kind !== 'line') continue;
 					// soloRoute 的 RBLine 不带层信息：预约障碍跨层登记（保守）
@@ -764,8 +782,8 @@ export class PlanningEngine {
 				// 焊盘还在，白撕一场。部分走线网（未布通但有残段）同样参选：
 				// case12 实测 SD_CLK 的扇出带被邻排 SD_CMD/SD_DATA0 的部分走线
 				// 占 24%、DVP_D3_1 被 AUDIO_I2S_MCLK 100% 横穿 —— 全是残段阻挡。
-				const corridor = this.drc.trackToTrackMil + this.drc.traceWidthMil + 20;
-				const fanHw = this.drc.traceWidthMil / 2;
+				const corridor = this.drc.trackToTrackMil + this.maxW() + 20;
+				const fanHw = this.maxW() / 2;
 				const fans: Array<{ ax: number; ay: number; bx: number; by: number }> = [];
 				for (const e of ends) {
 					const row = this.rowInfo.get(e.id);
@@ -908,7 +926,7 @@ export class PlanningEngine {
 					if (!rip.includes(v.net) && v.net !== net.name) continue;
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle',
-						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -972,7 +990,7 @@ export class PlanningEngine {
 		// 也一样 —— 超时即回滚，给网格抢救/优化/冲突消除留燃料
 		if (pendingNets.length && Date.now() <= mainDeadline && !!(globalThis as any).__RB_GROUP_REROUTE__) {
 			const sealsAll = new Set<string>();
-			const corridor = this.drc.trackToTrackMil + this.drc.traceWidthMil + 30;
+			const corridor = this.drc.trackToTrackMil + this.maxW() + 30;
 			for (const net of pendingNets) {
 				for (const [ia, ib] of this.computeMST(net.pads)) {
 					const pa = net.pads[ia], pb = net.pads[ib];
@@ -1069,7 +1087,7 @@ export class PlanningEngine {
 						if (!rip.includes(v.net) && !savedPending.has(v.net)) continue;
 						this.dynamicObstacles.push({
 							id: `via${this.obstacleIdCounter++}`, kind: 'circle',
-							x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+							x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 							net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 						});
 					}
@@ -1361,14 +1379,14 @@ export class PlanningEngine {
 		// 终局审计（诊断）：用与放置同口径的模型复算「过孔 ↔ 异网走线/过孔」
 		// 间距，把绕过了放置校验的配对暴露出来（谁先谁后、哪个阶段引入）。
 		if ((globalThis as any).__RB_AUDIT_FINAL__) {
-			const viaR = Math.max(24, this.drc.traceWidthMil * 2) / 2;
+			const viaR = this.maxVia().dia / 2;
 			for (const v of this.plannedVias) {
 				for (const [name, prims] of this.netRendered) {
 					if (name === v.net) continue;
 					for (const p of prims) {
 						if (p.kind !== 'line') continue;
 						const d = pointSegDist(v.x, v.y, p.x1!, p.y1!, p.x2!, p.y2!);
-						const need = viaR + this.drc.trackToPadMil + this.drc.traceWidthMil / 2 + 1.2;
+						const need = viaR + this.drc.trackToPadMil + this.maxW() / 2 + 1.2;
 						if (d < need) {
 							this.log(`[审计] 过孔 ${v.net}(${v.x.toFixed(0)},${v.y.toFixed(0)}) ↔ ${name} 走线 中心距 ${d.toFixed(2)} < ${need.toFixed(2)}`, 'warn');
 						}
@@ -1740,7 +1758,7 @@ export class PlanningEngine {
 		// 让 MST 在两层孪生焊盘之间只按亚密耳级坐标差挑层 —— 实测 LCD5
 		// 的 IC 引脚连到底层孪生盘（133.37 vs 133.76mil），白白多出一条换层边。
 		// 加上换层罚分：近似等距时选同层端点，远距离拓扑不受影响。
-		const xPen = (globalThis as any).__RB_NO_XPEN__ ? 0 : this.drc ? Math.max(24, this.drc.traceWidthMil * 2) : 24;
+		const xPen = (globalThis as any).__RB_NO_XPEN__ ? 0 : this.drc ? this.maxVia().dia : 24;
 		const smdSide = (p: EnginePad) => p.padType === 'smd' && (p.layer === 1 || p.layer === 2);
 		for (let iter = 0; iter < n; iter++) {
 			let u = -1;
@@ -1857,7 +1875,7 @@ export class PlanningEngine {
 		const out: RBObstacle[] = [];
 		let id = 0;
 		const drc = this.drc;
-		const infl = drc.trackToPadMil + drc.traceWidthMil / 2 + 0.3; // 安全余量
+		const infl = drc.trackToPadMil + traceWidthForNet(drc, excludeNet) / 2 + 0.3; // 安全余量
 		for (const p of pads) {
 			if (p.net === excludeNet) continue;
 			const layer = p.layer === 12 ? undefined : p.layer;
@@ -2016,7 +2034,7 @@ export class PlanningEngine {
 	/** 焊盘禁孔半径（via-in-pad 关闭时）：过孔中心必须离焊盘铜皮 ≥ viaR + trackToPad */
 	private padViaKeepout(p: EnginePad): number {
 		if (this.allowViaInPad) return 0;
-		const viaR = Math.max(24, this.drc.traceWidthMil * 2) / 2;
+		const viaR = this.maxVia().dia / 2;
 		return this.padHalfExtent(p) + viaR + this.drc.trackToPadMil + 0.5;
 	}
 
@@ -2053,8 +2071,8 @@ export class PlanningEngine {
 	/** 网格求解的过孔额外净空（与 viaObstacleClear / viaPadClear 同口径） */
 	private gridViaExtras(): { viaExtraMil: number; viaExtraPadMil: number } {
 		// 走线障碍半径 = 半线宽+tt+半线宽+0.1；过孔障碍半径 = viaR+max(tt,tp)+半线宽+VIA_WALL_EXTRA
-		const viaR = Math.max(24, this.drc.traceWidthMil * 2) / 2;
-		const halfW = this.drc.traceWidthMil / 2;
+		const viaR = this.maxVia().dia / 2;
+		const halfW = this.maxW() / 2;
 		return {
 			viaExtraMil: viaR - halfW + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil)
 				- this.drc.trackToTrackMil + VIA_WALL_EXTRA - 0.1,
@@ -2179,7 +2197,7 @@ export class PlanningEngine {
 	private viaObstacleOf(v: PlannedVia): RBObstacle {
 		return {
 			id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-			r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+			r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 			net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 		};
 	}
@@ -2187,8 +2205,10 @@ export class PlanningEngine {
 	/** 渲染图元 → 动态障碍（端点圆可绕行 + 沿线阻挡） */
 	private addRenderedToObstacles(prims: RenderedPrim[]): void {
 		const drc = this.drc;
-		const r = drc.traceWidthMil / 2 + drc.trackToTrackMil + drc.traceWidthMil / 2 + 0.1;
+		const maxHalfW = maxTraceWidth(drc) / 2;
 		for (const pr of prims) {
+			// 障碍半径 = 自身半宽（按该图元所属网络的规则线宽）+ 间距 + 后续网最大半宽 + 余量
+			const r = traceWidthForNet(drc, pr.net) / 2 + drc.trackToTrackMil + maxHalfW + 0.1;
 			const group = `trk:${this.obstacleIdCounter++}`;
 			if (pr.kind === 'line') {
 				this.dynamicObstacles.push(...buildPolylineObstacle(
@@ -2503,8 +2523,9 @@ export class PlanningEngine {
 					// ① hole=10mil=0.254mm 低于板厂最小钻孔 0.3mm；
 					// ② 终检按统一 viaR=12 判它，把 EDA 合法的 dia-20 过孔
 					//（17.46/17.94mil 距焊盘）当违规微移/拆除（case9 单轮 84 次）。
-					const dia = Math.max(24, drc.traceWidthMil * 2);
-					const hole = Math.max(12, drc.traceWidthMil);
+					const vs = this.netVia(net.name);
+					const dia = vs.dia;
+					const hole = vs.hole;
 					// 焊盘内过孔同样要避开隔壁异网焊盘；避不开就放弃这条连接
 					//（精确口径与终检一致：采样圆障碍有缝，见 viaExactBad 注释）
 					if (!this.viaPadClear(dst.x, dst.y, dia / 2, net.name) ||
@@ -2561,7 +2582,7 @@ export class PlanningEngine {
 			for (const v of edgeVias) {
 				this.dynamicObstacles.push({
 					id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 					net: net.name, layer: undefined, group: `via:${net.name}:${v.x},${v.y}`, noPrune: true,
 				});
 			}
@@ -2645,7 +2666,7 @@ export class PlanningEngine {
 		const par = Array.from({ length: n }, (_, i) => i);
 		const find = (i: number): number => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
 		for (const [a, b] of edges) if (done.has(edgeKey(a, b))) par[find(a)] = find(b);
-		const xPen = Math.max(24, this.drc.traceWidthMil * 2);
+		const xPen = this.netVia(net.name).dia;
 		const smdSide = (p: EnginePad) => p.padType === 'smd' && (p.layer === 1 || p.layer === 2);
 		const out: Array<{ si: number; di: number; key: string; alt: boolean }> = [];
 		for (const [si, di] of edges) {
@@ -2717,7 +2738,7 @@ export class PlanningEngine {
 				for (const v of g.vias) {
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -2798,9 +2819,11 @@ export class PlanningEngine {
 		const pending = networks.filter(n => n.pads.length >= 2 && !this.routedOrder.includes(n.name));
 		if (!pending.length) return;
 		const drc = this.drc;
-		const w = drc.traceWidthMil, tt = drc.trackToTrackMil, tp = drc.trackToPadMil;
+		const w = maxTraceWidth(drc), tt = drc.trackToTrackMil, tp = drc.trackToPadMil;
+		// 协商网格多网共享一套规则：线宽/过孔按全局最大取保守值，提交时再按各网精确校验
 		const h2h = drc.holeToHoleMil ?? 12;
-		const viaDia = Math.max(24, w * 2), viaR = viaDia / 2, viaHole = Math.max(12, w);
+		const viaSz0 = this.maxVia();
+		const viaDia = viaSz0.dia, viaR = viaDia / 2, viaHole = viaSz0.hole;
 		const maxTT = Math.max(tt, tp);
 		const viaExtra = viaR - w / 2;
 		// 障碍半径（与 addRenderedToObstacles / viaObstacleOf 同式）
@@ -2925,7 +2948,11 @@ export class PlanningEngine {
 		const padsBefore = padsOf(touched);
 		for (const n of touched) this.ripupNetInternal(n, true);
 
-		const viaOf = (name: string, x: number, y: number): PlannedVia => ({ net: name, x, y, dia: viaDia, hole: viaHole });
+		const viaOf = (name: string, x: number, y: number): PlannedVia => {
+			// 过孔尺寸按该网络的 Via Size 规则（网格求解按全局最大保守、这里落实际尺寸）
+			const s = this.netVia(name);
+			return { net: name, x, y, dia: s.dia, hole: s.hole };
+		};
 		// 逐网精确复核。走线：互检 primsClearOfDynamic（异网铜皮 r+0.4、异网焊盘铜皮与
 		// 钻孔按精确形状 4mil 采样）+ countPadViolations（1.5mil 采样焊盘铜皮，与可视图
 		// 提交链同一道）+ 静态障碍真实几何；过孔：viaObstacleClear（含 viaPadClear /
@@ -2938,13 +2965,15 @@ export class PlanningEngine {
 			const sBad = this.primsStaticViolation(prims, name);
 			if (sBad) return sBad;
 			const obs = [...this.staticObstacles, ...this.padObstacles(this.allPads, name), ...this.dynamicObstacles];
+			const vsN = this.netVia(name);
+			const vRN = vsN.dia / 2;
 			for (let i = 0; i < vias.length; i++) {
 				const v = vias[i];
-				if (!this.viaObstacleClear(v.x, v.y, obs, viaR, name)) {
-					return `过孔(${v.x.toFixed(0)},${v.y.toFixed(0)}) ${this.viaExactBad(v.x, v.y, name, viaR, viaHole) ?? (this.viaPadClear(v.x, v.y, viaR, name) ? '障碍' : '焊盘')}`;
+				if (!this.viaObstacleClear(v.x, v.y, obs, vRN, name)) {
+					return `过孔(${v.x.toFixed(0)},${v.y.toFixed(0)}) ${this.viaExactBad(v.x, v.y, name, vRN, vsN.hole) ?? (this.viaPadClear(v.x, v.y, vRN, name) ? '障碍' : '焊盘')}`;
 				}
 				for (let j = 0; j < i; j++) {
-					if (Math.hypot(vias[j].x - v.x, vias[j].y - v.y) < viaHole + h2h + 0.2) return '同网过孔孔壁';
+					if (Math.hypot(vias[j].x - v.x, vias[j].y - v.y) < vsN.hole + h2h + 0.2) return '同网过孔孔壁';
 				}
 			}
 			if (requireConnected && !this.netCopperConnected(name, prims, vias)) return '铜皮不连通';
@@ -3164,7 +3193,7 @@ export class PlanningEngine {
 		for (const v of this.plannedVias.filter(x => x.net === name)) {
 			this.dynamicObstacles.push({
 				id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 				net: name, layer: undefined, group: `via:${name}:${v.x},${v.y}`, noPrune: true,
 			});
 		}
@@ -3186,8 +3215,9 @@ export class PlanningEngine {
 			...this.padObstacles(this.allPads, netName),
 			...this.dynamicObstacles,
 		];
-		const viaDia = Math.max(24, this.drc.traceWidthMil * 2);
-		const viaHole = Math.max(12, this.drc.traceWidthMil);
+		const vs = this.netVia(netName);
+		const viaDia = vs.dia;
+		const viaHole = vs.hole;
 		const srcTerm = this.padTerminal(src);
 		const dstTerm = this.padTerminal(dst);
 		const srcStubs = buildExitCandidates(srcTerm, { x: dst.x, y: dst.y })
@@ -3214,7 +3244,7 @@ export class PlanningEngine {
 			layers,
 			cell,
 			maxCells: 1_200_000,
-			viaCostMil: Math.max(150, this.drc.traceWidthMil * 22),
+			viaCostMil: Math.max(150, this.maxW() * 22),
 			...this.gridViaExtras(),
 			viaInPad: this.allowViaInPad,
 			budgetMs: 1500,
@@ -3304,7 +3334,7 @@ export class PlanningEngine {
 					if (pd.net === netName) continue;
 					// 层语义：SMD 只挡本层，TH/多层（12）挡两层
 					if (pd.layer !== 12 && pd.layer !== layer) continue;
-					const need = this.drc.trackToPadMil + this.drc.traceWidthMil / 2 + 0.2;
+					const need = this.drc.trackToPadMil + this.netW(netName) / 2 + 0.2;
 					if (this.padCopperDistance(pd, px, py) < need) {
 						this.log(`互检违规: ${netName} L${layer}(${ax.toFixed(0)},${ay.toFixed(0)})→(${bx.toFixed(0)},${by.toFixed(0)}) 撞焊盘 ${pd.net}@(${pd.x.toFixed(0)},${pd.y.toFixed(0)})`, 'warn');
 						return false;
@@ -3314,7 +3344,7 @@ export class PlanningEngine {
 				Number(this.padShapes[`${pd.x.toFixed(2)},${pd.y.toFixed(2)}`]?.hole?.[2]) || 0);
 					const holeD = (pd.holeDiameter ?? 0) || cachedHole;
 					if (holeD > 0) {
-						const needH = holeD / 2 + Math.max(this.drc.trackToPadMil, 6) + this.drc.traceWidthMil / 2 + 0.2;
+						const needH = holeD / 2 + Math.max(this.drc.trackToPadMil, 6) + this.netW(netName) / 2 + 0.2;
 						if (Math.hypot(pd.x - px, pd.y - py) < needH) {
 							this.log(`互检违规: ${netName} L${layer} 撞钻孔 ${pd.net}@(${pd.x.toFixed(0)},${pd.y.toFixed(0)})`, 'warn');
 							return false;
@@ -3337,7 +3367,8 @@ export class PlanningEngine {
 	private smoothCorners(prims: RenderedPrim[], netName: string): RenderedPrim[] {
 		if (prims.length < 2) return prims;
 		const drc = this.drc;
-		const rMax = Math.min(30, Math.max(20, drc.traceWidthMil * 3));
+		const wNet = traceWidthForNet(drc, netName);
+		const rMax = Math.min(30, Math.max(20, wNet * 3));
 		const obsCache = new Map<number, RBObstacle[]>();
 		const obsFor = (layer: number): RBObstacle[] => {
 			let o = obsCache.get(layer);
@@ -3352,7 +3383,7 @@ export class PlanningEngine {
 		// 焊盘精确净距：按真实形状（矩形/椭圆/旋转）算弧到铜皮的有符号距离，
 		// 不用外包圆（圆在矩形角部外扩，误杀）。needCu = 间距 + 半线宽。
 		const arcPadClear = (cx: number, cy: number, r: number, a0: number, sw: number, layer: number): boolean => {
-			const needCu = this.drc.trackToPadMil + this.drc.traceWidthMil / 2;
+			const needCu = this.drc.trackToPadMil + wNet / 2;
 			const near = this.allPads.filter(pd =>
 				pd.net !== netName &&
 				(pd.layer === 12 || pd.padType === 'th' || pd.layer === layer) &&
@@ -3760,7 +3791,7 @@ export class PlanningEngine {
 				return true;
 			});
 		}
-		const viaR = Math.max(24, this.drc.traceWidthMil * 2) / 2;
+		const viaR = this.maxVia().dia / 2;
 		const touched = new Set<string>();
 		let removed = 0;
 		let nudged = 0;
@@ -3881,7 +3912,7 @@ export class PlanningEngine {
 				if (v.net !== nm) continue;
 				this.dynamicObstacles.push({
 					id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 					net: nm, layer: undefined, group: `via:${nm}:${v.x},${v.y}`, noPrune: true,
 				});
 			}
@@ -3955,7 +3986,7 @@ export class PlanningEngine {
 	private netCopperConnected(name: string, ps: RenderedPrim[], vs: PlannedVia[]): boolean {
 		const pads = this.allPads.filter(p => p.net === name);
 		if (pads.length <= 1) return true;
-		const w = this.drc.traceWidthMil;
+		const w = this.netW(name);
 		const n = ps.length;
 		const parent = new Map<number, number>();
 		const find = (i: number): number => {
@@ -4163,8 +4194,9 @@ export class PlanningEngine {
 			...this.padObstacles(this.allPads, netName),
 			...this.dynamicObstacles,
 		];
-		const viaDia = Math.max(24, this.drc.traceWidthMil * 2);
-		const viaHole = Math.max(12, this.drc.traceWidthMil);
+		const vs = this.netVia(netName);
+		const viaDia = vs.dia;
+		const viaHole = vs.hole;
 		// 出线候选点起步（B 实验④）实测负收益：case9 58→53——候选点种子
 		// 改变迷宫路径经济，粗路径提前占领走廊污染后续可视图精修（与实验
 		// ①③同模式）。迷宫保持「焊盘中心起步」的兜底定位；stub 接口保留
@@ -4184,7 +4216,7 @@ export class PlanningEngine {
 			net: netName,
 			layers,
 			cell: gridCell,
-			viaCostMil: Math.max(150, this.drc.traceWidthMil * 22),
+			viaCostMil: Math.max(150, this.maxW() * 22),
 			...this.gridViaExtras(),
 			viaInPad: this.allowViaInPad,
 			budgetMs: Math.min(2000, Math.max(400, this.gridBudgetMs)),
@@ -4324,7 +4356,7 @@ export class PlanningEngine {
 			for (const v of sv.vias) {
 				this.dynamicObstacles.push({
 					id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 					net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 				});
 			}
@@ -4542,7 +4574,7 @@ export class PlanningEngine {
 				net: net.name,
 				layers,
 				cell: gridCell,
-				viaCostMil: Math.max(150, this.drc.traceWidthMil * 22),
+				viaCostMil: Math.max(150, this.maxW() * 22),
 				...this.gridViaExtras(),
 				viaInPad: this.allowViaInPad,
 				budgetMs: 1500,
@@ -4695,7 +4727,7 @@ export class PlanningEngine {
 				net: net.name,
 				layers,
 				cell: gridCell,
-				viaCostMil: Math.max(150, this.drc.traceWidthMil * 22),
+				viaCostMil: Math.max(150, this.maxW() * 22),
 				...this.gridViaExtras(),
 				viaInPad: this.allowViaInPad,
 				budgetMs: Math.min(2500, Math.max(600, deadline - Date.now())),
@@ -4716,7 +4748,7 @@ export class PlanningEngine {
 				for (const v of solo.vias) {
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: net.name, layer: undefined, group: `via:${net.name}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -4726,8 +4758,9 @@ export class PlanningEngine {
 				continue;
 			}
 			// 软提交：跨网重叠放行；焊盘净距与同网孔距仍是绝对口径
-			const viaDia = Math.max(24, this.drc.traceWidthMil * 2);
-			const viaHole = Math.max(12, this.drc.traceWidthMil);
+			const vs = this.netVia(net.name);
+			const viaDia = vs.dia;
+			const viaHole = vs.hole;
 			const needVV = viaHole + (this.drc.holeToHoleMil ?? 12) + 0.2;
 			const newVias: PlannedVia[] = [];
 			let viaOk = true;
@@ -4751,7 +4784,7 @@ export class PlanningEngine {
 			for (const v of newVias) {
 				this.dynamicObstacles.push({
 					id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+					r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 					net: net.name, layer: undefined, group: `via:${net.name}:${v.x},${v.y}`, noPrune: true,
 				});
 			}
@@ -4767,7 +4800,7 @@ export class PlanningEngine {
 
 	/** 跨网铜皮搭接检测（清判用）：本网任一图元与**已合法世界**的铜皮重叠即为脏 */
 	private pfOverlapsOther(name: string, legalNets: Set<string>): boolean {
-		const w = this.drc.traceWidthMil;
+		const w = this.maxW();
 		const mine = this.netRendered.get(name) ?? [];
 		const myVias = this.plannedVias.filter(v => v.net === name);
 		for (const other of legalNets) {
@@ -4910,7 +4943,7 @@ export class PlanningEngine {
 					for (const v of (sv?.vias ?? [])) {
 						this.dynamicObstacles.push({
 							id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-							r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+							r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 							net: name, layer: undefined, group: `via:${name}:${v.x},${v.y}`, noPrune: true,
 						});
 					}
@@ -5115,7 +5148,7 @@ export class PlanningEngine {
 				for (const v of (sv?.vias ?? [])) {
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: name, layer: undefined, group: `via:${name}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -5248,7 +5281,7 @@ export class PlanningEngine {
 		const solo = await this.soloRoute(net);
 		if (!solo || !solo.prims.length) return giveup('无独走路径');
 		const soloPts = this.primPoints(solo.prims as unknown as RenderedPrim[], 5);
-		const sep = this.drc.traceWidthMil + this.drc.trackToTrackMil;   // 平行走线中心线最小距
+		const sep = this.maxW() + this.drc.trackToTrackMil;   // 平行走线中心线最小距
 
 		// 挡路网压在独走路径上的图元。只借直线段：弧的切线衔接、跨层的
 		// 过孔段（重连要换层）都留给整网撕毁处理。
@@ -5392,7 +5425,7 @@ export class PlanningEngine {
 			if (v.net !== blockerName) continue;
 			this.dynamicObstacles.push({
 				id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 				net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 			});
 		}
@@ -5418,7 +5451,7 @@ export class PlanningEngine {
 		networks: Array<{ name: string; pads: EnginePad[] }>,
 	): Promise<boolean> {
 		if (this.checkCancelled() || Date.now() > this.planDeadline) return false;
-		const corridor = this.drc.trackToTrackMil + this.drc.traceWidthMil + 20;
+		const corridor = this.drc.trackToTrackMil + this.maxW() + 20;
 		const score = new Map<string, number>();
 		for (const [ia, ib] of this.computeMST(net.pads)) {
 			const pa = net.pads[ia], pb = net.pads[ib];
@@ -5497,7 +5530,7 @@ export class PlanningEngine {
 			this.dynamicObstacles.push({
 				id: `via${this.obstacleIdCounter++}`, kind: 'circle',
 				x: v.x, y: v.y,
-				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+				r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 				net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 			});
 		}
@@ -5582,7 +5615,7 @@ export class PlanningEngine {
 			{
 				expands: [150, 500],
 				budgetMs: 3000,
-				filletRadiusMil: Math.min(40, this.drc.traceWidthMil * 4),
+				filletRadiusMil: Math.min(40, traceWidthForNet(this.drc, netName) * 4),
 				marginMil: this.escapeMargin,
 				isCancelled: () => this.checkCancelled(),
 			},
@@ -5616,13 +5649,13 @@ export class PlanningEngine {
 		const drc = this.drc;
 		const L = Math.min(
 			row.gap * 1.5,
-			(pad.bodyRadius || pad.radius) + drc.trackToPadMil + drc.traceWidthMil / 2 + Math.max(10, row.gap * 0.5),
+			(pad.bodyRadius || pad.radius) + drc.trackToPadMil + traceWidthForNet(drc, netName) / 2 + Math.max(10, row.gap * 0.5),
 		);
 		const term = this.padTerminal(pad);
 		const obs = this.layerObstacles(netName, layer, true);
 		// 预留侧：朝对侧焊盘方向冲出（asDst 时路径从对侧过来，同样面向来向）
 		const side = (vx * nx + vy * ny) >= 0 ? 1 : -1;
-		const filletR = Math.min(24, this.drc.traceWidthMil * 3);
+		const filletR = Math.min(24, traceWidthForNet(this.drc, netName) * 3);
 		const mapPath = (prims: RenderedPrim[]): RenderedPrim[] => prims.map(pr => pr.kind === 'line'
 			? { kind: 'line' as const, net: netName, layer, x1: pr.x1, y1: pr.y1, x2: pr.x2, y2: pr.y2 }
 			: { kind: 'arc' as const, net: netName, layer, cx: pr.cx, cy: pr.cy, r: pr.r, startAngle: pr.startAngle, sweep: pr.sweep });
@@ -5759,7 +5792,7 @@ export class PlanningEngine {
 		// + 0.1 余量。必须与 repairViaClearance.badAt 完全一致：提交口径更松 →
 		// 终检拆除级联（整网损失）；更紧 → 冤杀合法落点（case12 实测 +0.4 时
 		// 主阶段基础布通 68 → 56）。
-		const need = viaR + drc.trackToPadMil + drc.traceWidthMil / 2 + 0.1;
+		const need = viaR + drc.trackToPadMil + this.netW(netName) / 2 + 0.1;
 		// 同步作用域索引（见 exactFrameOf）：候选 = 盒相交图元，按原遍历序（Map 序 × 图元序）
 		// 逐个求距 → 「首个违规者」与线性扫描逐字一致
 		const fr = this.exactScope && !this.verifyLinear ? this.exactFrameOf() : null;
@@ -5872,8 +5905,9 @@ export class PlanningEngine {
 		if (!this.viaPadClear(x, y, viaR, netName)) return false;
 		// 精确口径（与终检一致）：采样圆障碍有缝，过孔能从缝里漏到距真实
 		// 走线 20~22mil 的位置，终检再拆（case12 实测拆掉协商赚的 4~6 网）
-		if (this.viaExactBad(x, y, netName, viaR, Math.max(12, this.drc.traceWidthMil))) return false;
-		const viaExtra = viaR - this.drc.traceWidthMil / 2;
+		const vs = this.netVia(netName);
+		if (this.viaExactBad(x, y, netName, viaR, vs.hole)) return false;
+		const viaExtra = viaR - this.netW(netName) / 2;
 		const reach = viaExtra + Math.max(0, this.drc.trackToPadMil - this.drc.trackToTrackMil) + VIA_WALL_EXTRA;
 		// 违规 ⇒ 圆心距 < o.r + reach ⇒ 过孔 ± reach 的盒与障碍盒（x±o.r）相交
 		const q = Math.max(reach, 0);
@@ -6038,7 +6072,7 @@ export class PlanningEngine {
 					const f = fanoutFillet(
 						{ x1: s1.x1!, y1: s1.y1!, x2: s1.x2!, y2: s1.y2! },
 						{ x1: s2.x1!, y1: s2.y1!, x2: s2.x2!, y2: s2.y2! },
-						Math.min(24, this.drc.traceWidthMil * 3),
+						Math.min(24, traceWidthForNet(this.drc, netName) * 3),
 					);
 					stub = f
 						? (f.prims as RenderedPrim[]).map(q => ({ ...q, net: netName, layer: 1 }))   // fanoutFillet 纯几何：补 net/layer
@@ -6082,8 +6116,9 @@ export class PlanningEngine {
 		if (!this.hasBottomLayer) return null;
 		const drc = this.drc;
 		const topLayer = 1, bottomLayer = 2;
-		const viaDia = Math.max(24, drc.traceWidthMil * 2);
-		const viaHole = Math.max(12, drc.traceWidthMil);
+		const vs = this.netVia(netName);
+		const viaDia = vs.dia;
+		const viaHole = vs.hole;
 		const viaR = viaDia / 2;
 
 		const allObs = [
@@ -6292,9 +6327,10 @@ export class PlanningEngine {
 		if (this.evictionAttempts >= 6) return false;
 		if (Date.now() > this.planDeadline - 120_000) return false;
 		const drc = this.drc;
-		const viaDia = Math.max(24, drc.traceWidthMil * 2);
+		const vs = this.netVia(net.name);
+		const viaDia = vs.dia;
 		const viaR = viaDia / 2;
-		const viaExtra = viaR - drc.traceWidthMil / 2;
+		const viaExtra = viaR - this.netW(net.name) / 2;
 		const bonus = Math.max(0, drc.trackToPadMil - drc.trackToTrackMil);
 
 		const topObs = [
@@ -6411,7 +6447,7 @@ export class PlanningEngine {
 				for (const v of savedBlocker.vias) {
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle',
-						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -6439,10 +6475,11 @@ export class PlanningEngine {
 		const topLayer = 1, bottomLayer = 2;
 		const drc = this.drc;
 		// 过孔钻孔需满足板厂最小 0.3mm，环宽至少 6mil
-		const viaDia = Math.max(24, drc.traceWidthMil * 2);
-		const viaHole = Math.max(12, drc.traceWidthMil);
+		const vs = this.netVia(net.name);
+		const viaDia = vs.dia;
+		const viaHole = vs.hole;
 		const viaR = viaDia / 2;
-		const viaExtra = viaR - drc.traceWidthMil / 2;
+		const viaExtra = viaR - traceWidthForNet(drc, net.name) / 2;
 
 		const topObs = [
 			...this.staticObstacles,
@@ -6579,7 +6616,7 @@ export class PlanningEngine {
 				this.dynamicObstacles.push({
 					id: `via${this.obstacleIdCounter++}`,
 					kind: 'circle', x: v.x, y: v.y,
-					r: viaR + Math.max(drc.trackToTrackMil, drc.trackToPadMil) + drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+					r: viaR + Math.max(drc.trackToTrackMil, drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 					net: net.name, layer: undefined, group: `via:${net.name}:${v.x},${v.y}`, noPrune: true,
 				});
 			}
@@ -6682,7 +6719,7 @@ export class PlanningEngine {
 	/** 找出挡在 path 前面的其它网络（走线靠得太近即为阻挡） */
 	private findBlockers(path: RBPrimitive[], excludeNet: string, layer: number): string[] {
 		const drc = this.drc;
-		const clear = drc.trackToTrackMil + drc.traceWidthMil;   // 两根走线中心线最小间距
+		const clear = drc.trackToTrackMil + this.maxW();   // 两根走线中心线最小间距
 		const pathPts = this.primPoints(path.map(p => ({ ...p } as any)) as RenderedPrim[]);
 		const out: string[] = [];
 		for (const name of this.routedOrder) {
@@ -6860,7 +6897,7 @@ export class PlanningEngine {
 					if (!group.includes(v.net)) continue;   // 只补组内网络：组外过孔的障碍从未被撕掉
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle',
-						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						x: v.x, y: v.y, r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -6938,7 +6975,7 @@ export class PlanningEngine {
 				for (const v of savedVias) {
 					this.dynamicObstacles.push({
 						id: `via${this.obstacleIdCounter++}`, kind: 'circle', x: v.x, y: v.y,
-						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.drc.traceWidthMil / 2 + VIA_WALL_EXTRA,
+						r: v.dia / 2 + Math.max(this.drc.trackToTrackMil, this.drc.trackToPadMil) + this.maxW() / 2 + VIA_WALL_EXTRA,
 						net: v.net, layer: undefined, group: `via:${v.net}:${v.x},${v.y}`, noPrune: true,
 					});
 				}
@@ -7649,7 +7686,7 @@ export class PlanningEngine {
 				}
 			}
 		}
-		const halfW = this.drc.traceWidthMil / 2;
+		const halfW = this.netW(netName) / 2;
 		const needCu = this.drc.trackToPadMil + halfW;
 		// 焊盘空间网格：原实现每个采样点都要遍历全部焊盘做形状距离（264 个焊盘 ×
 		// 上千采样点，实测单次 ~100ms，整板 38s）。cell=256 + 3×3 邻域足够覆盖
@@ -7833,7 +7870,7 @@ export class PlanningEngine {
 			if (!orig || !orig.length) return fail('无原图元');
 			// 采纳门槛计入过孔代价：铜皮缩短必须覆盖过孔数增量（+1 孔 ≈ 150mil），
 			// 既不白加过孔，也允许「多绕铜皮换掉无谓扇出孔」的解
-			const viaCost = Math.max(150, this.drc.traceWidthMil * 22);
+			const viaCost = Math.max(150, this.netW(name) * 22);
 			if (renderedLength(out) + outVias.length * viaCost >=
 				renderedLength(orig) + origVias.length * viaCost - 0.5) {
 				return fail(`不够短(${(renderedLength(orig) - renderedLength(out)).toFixed(0)}mil,孔${outVias.length}/${origVias.length})`);

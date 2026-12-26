@@ -88,7 +88,7 @@ npm run build
 | 参数 | 默认值 | 说明 |
 |---|---|---|
 | 布线引擎 | RRouter | 见上表；引擎旁的问号可悬停查看说明 |
-| 走线宽度 | 10 mil | 仅 RRouter。铜线宽度，同时影响障碍外扩半径；越宽越难穿插 |
+| 走线宽度 | 10 mil | 仅 RRouter。**按网络从设计规则自动读取**（规则 → Track 中该网络/网络类绑定规则的宽度；过孔按 Via Size 规则取外径/内径）；无赋值的网络用此默认值。同时影响障碍外扩半径；越宽越难穿插 |
 | 布线层 | 顶层 + 底层 | 顶层固定启用；单面板自动禁用底层；关闭底层即单层布线 |
 | 布线网络 | 全部（含 GND） | 在「布线网络」标签页勾选；未勾选的网络保持画布现状，仍作为障碍 |
 
@@ -246,7 +246,7 @@ When JRouter / HRouter is selected, options that only apply to RRouter are hidde
 | Option | Default | Description |
 |---|---|---|
 | Routing engine | RRouter | See the table above; hover the `?` next to the engine for details |
-| Trace width | 10 mil | RRouter only. Trace width; also inflates obstacles — wider is harder to route |
+| Trace width | 10 mil | RRouter only. **Read per net from design rules** (rule → Track binding of that net/net class; via diameter/hole from the Via Size rule); nets without a rule use this default. Also inflates obstacles — wider is harder to route |
 | Routing layers | Top + Bottom | Top is always enabled; disabled automatically on single-sided boards; uncheck Bottom for single-layer routing |
 | Nets | All (GND included) | Tick nets in the **Nets** tab; unticked nets stay untouched and still act as obstacles |
 

@@ -21,7 +21,7 @@
 
 import type { RenderedPrim, EnginePad, PadShape, PlannedVia } from './planning-engine';
 import type { RBObstacle } from './rubberband-engine';
-import type { DRCRules } from './drc-rules';
+import { DRCRules, maxTraceWidth } from './drc-rules';
 import {
 	pointSegDist, segSegDist, getTangents, polygonToRect, slotCoverHalfExtents,
 	pointInPolygonPx, capsuleToCircles,
@@ -613,7 +613,7 @@ export function staticItems(
 	world: TightenWorld, baseWorld: RBObstacle[], drc: DRCRules,
 	isCopy: (group: string, obs: RBObstacle[]) => boolean,
 ): void {
-	const tw = drc.traceWidthMil;
+	const tw = maxTraceWidth(drc);
 	const groups = new Map<string, RBObstacle[]>();
 	baseWorld.forEach((o, i) => {
 		if (!o || o.soft) return;

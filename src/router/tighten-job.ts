@@ -13,7 +13,7 @@
  *     只在「整网同层同宽、无过孔/只读本网铜、旧走线已连通全部焊盘」时尝试。
  */
 
-import type { DRCRules } from './drc-rules';
+import { DRCRules, maxTraceWidth } from './drc-rules';
 import type { RBObstacle } from './rubberband-engine';
 import type { EnginePad, PadShape, PlannedVia, RenderedPrim, PlanningEngine } from './planning-engine';
 import {
@@ -32,7 +32,7 @@ export interface TightenJobRun {
 	id: number;
 	net: string;
 	layer: number;
-	/** 实际线宽（mil），缺省 drc.traceWidthMil */
+	/** 实际线宽（mil），缺省 maxTraceWidth(drc) */
 	width?: number;
 	a: { x: number; y: number };
 	b: { x: number; y: number };
@@ -113,7 +113,7 @@ export async function runTightenJob(
 	engine?: PlanningEngine,
 ): Promise<void> {
 	const drc = msg.drc;
-	const tw = drc.traceWidthMil;
+	const tw = maxTraceWidth(drc);
 	const world = new TightenWorld();
 	const pads = (msg.allPads ?? []).filter(p => p && Number.isFinite(p.x) && Number.isFinite(p.y));
 	const vias = (msg.vias ?? []).filter(v => v && Number.isFinite(v.x) && Number.isFinite(v.y));

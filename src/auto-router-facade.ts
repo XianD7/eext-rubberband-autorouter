@@ -188,12 +188,14 @@ export class AutoRouterFacade {
 				},
 				(message, level) => {
 					this.logLine(message, level);
-					this.bridge.send(PROGRESS_ID, {
-						type: 'log',
-						level,
-						message,
-						time: Date.now(),
-					});
+					if (this.shouldShowLogInDialog(message, level)) {
+						this.bridge.send(PROGRESS_ID, {
+							type: 'log',
+							level,
+							message,
+							time: Date.now(),
+						});
+					}
 					this.forwardSolverState(message);
 				},
 				(stats) => {
@@ -291,5 +293,19 @@ export class AutoRouterFacade {
 		else if (level === 'warn') this.logger.warn(message);
 		else if (level === 'success') this.logger.success(message);
 		else this.logger.info(message);
+	}
+
+	/**
+	 * 进度窗运行日志过滤：只把关键/汇总/告警发给弹窗，逐网/逐段/逐图元的
+	 * 过程日志只留在 console（用户要求：弹窗只保留必须的关键日志，减少刷屏）。
+	 * error / success 全保留；warn 去掉已知的过程性噪声；info 只保留白名单。
+	 */
+	private shouldShowLogInDialog(message: string, level: string): boolean {
+		if (level === 'error' || level === 'success') return true;
+		if (/^\[pad-debug\]|^\[段诊断\]|^\[拉紧诊断\]|^\[审计|^\[prof\]|^\[grid-debug\]|^\[via-|^\[neg\]|^\[bypass\]|^\[blockers\]|^\[lane\]|^\[bundle\]|^\[pf-zone\]|^\[ngrid\] .*(提交复核|撤回|回滚|预算见底)/.test(message)) return false;
+		if (/^网络 .*: .*未找到路径|^互检违规:|^撕毁 .* 重试$|^成组重布：.*(拆除|仍失败|重布 .* 失败)|^终检: 过孔|已清理网络 .* 的 .* 个残留图元|^画布核对|^写入 .* 个图元创建失败|^过孔兜底 .*：|^拥挤协商：|^PathFinder(\(zone\))? 第 |^拥挤协商第 |^净化 |^收尾剪枝 |^优化未采纳|^网络 .* 优化未采纳|^冲突消除：.*(总长|无改善)|^借道：|^hoist：|^网络 .* (由网格抢救布通|由网格兜底布通|通过过孔换层|走底层布通|换端点备选)|^净化 /.test(message)) return false;
+		if (level === 'warn') return true;
+		// info：只保留阶段/汇总/状态类关键日志
+		return /^\[耗时\]|DRC 规则|找到 \d+ 个网络|解析完成|静态障碍|铜层数|按设置排除|重新布线：已清理|已清理 \d+ 个网络的|规划引擎|求解内核|\[WASM\]|首轮快扫完成|轮结束|首轮快扫|尾部|撕毁重布|成组重布|最终优化|冲突消除：时间预算|形态优化|后处理：|段级重解：|重解未采纳|后处理失败|收尾|终审|终检|委托|DRC 复核|DRC 违规归属|混合修复|网络顺序（|补充 \d+ 个无网络焊盘|并排焊盘|静态世界剔除|\[ngrid\] (全局协商网格收尾|求解 )|清判|重解阶段|有 \d+ 次回写失败|已停止|已开始|参数：|回退到主线程|Web Worker|仅使用顶层|时间预算用尽|预算/.test(message);
 	}
 }

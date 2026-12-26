@@ -7,6 +7,16 @@ import { DEFAULT_ROUTER_OPTIONS, RouterUiOptions } from '../types/router-params'
 /** PCB 单位：1mil = 0.0254mm */
 export const MM_TO_MIL = 39.3701;
 
+/** 按网络覆盖的走线/过孔尺寸（来自设计规则「网络规则」的 Track / Via Size 字段） */
+export interface NetSizing {
+	/** 走线宽度（mil） */
+	traceWidthMil?: number;
+	/** 过孔外径（mil） */
+	viaDiaMil?: number;
+	/** 过孔钻孔（mil） */
+	viaHoleMil?: number;
+}
+
 export interface DRCRules {
 	traceWidthMil: number;
 	clearanceMil: number;
@@ -24,6 +34,40 @@ export interface DRCRules {
 	 * JLC 标准 0.3mm≈11.8mil）。过孔-过孔/过孔-焊盘孔的孔壁最小间距，
 	 * EDA 的 Hole to Hole DRC 按此判定（同网过孔对也查！）。 */
 	holeToHoleMil: number;
+	/** DRC「Via Size」默认规则的过孔外径/钻孔（mil）；缺省按线宽推导 */
+	viaDiaMil?: number;
+	viaHoleMil?: number;
+	/** 每网络覆盖（设计规则网络规则）；未出现的网络用上面的全局默认 */
+	netSizing?: Record<string, NetSizing>;
+}
+
+/** 该网络应使用的走线宽度（mil）：网络规则优先，否则全局默认 */
+export function traceWidthForNet(drc: DRCRules | undefined, net?: string | null): number {
+	const w = net ? drc?.netSizing?.[net]?.traceWidthMil : undefined;
+	return typeof w === 'number' && w > 0 ? w : (drc?.traceWidthMil ?? 10);
+}
+
+/** 该网络应使用的过孔尺寸（mil）：网络规则优先，否则 DRC Via Size 默认 / 按线宽推导 */
+export function viaSizeForNet(drc: DRCRules | undefined, net?: string | null): { dia: number; hole: number } {
+	const d = drc?.traceWidthMil ?? 10;
+	const baseDia = drc?.viaDiaMil ?? Math.max(24, d * 2);
+	const baseHole = drc?.viaHoleMil ?? Math.max(12, d);
+	const s = net ? drc?.netSizing?.[net] : undefined;
+	return {
+		dia: s?.viaDiaMil ?? baseDia,
+		hole: s?.viaHoleMil ?? baseHole,
+	};
+}
+
+/** 当前规则下最大的走线宽度（与网络无关的全局保守量，如静态世界外扩） */
+export function maxTraceWidth(drc: DRCRules | undefined): number {
+	let w = drc?.traceWidthMil ?? 10;
+	if (drc?.netSizing) {
+		for (const s of Object.values(drc.netSizing)) {
+			if (typeof s?.traceWidthMil === 'number' && s.traceWidthMil > w) w = s.traceWidthMil;
+		}
+	}
+	return w;
 }
 
 // DRC 回退默认值
@@ -100,17 +144,48 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 			trackToFillMm = readSpacing('Copper/Plane Zone') ?? readSpacing('Fill Region/Teardrop') ?? trackToFillMm;
 		}
 
-		// 读取默认走线宽度
+		// 读取走线宽度规则表（Physics.Track：规则名 → 线宽，例如 trackWidth 默认 15mil、VCC 25mil）
 		const trackRules = cfg?.Physics?.Track;
+		const trackRuleWidth = new Map<string, number>();
 		let traceWidthMm = 0.254;
 		let trackUnit: unknown = 'mm';
 		if (trackRules) {
+			for (const [name, rule] of Object.entries(trackRules as Record<string, any>)) {
+				const tw = rule?.form?.data?.['1']?.defaultValue;
+				if (typeof tw === 'number' && tw > 0) {
+					trackRuleWidth.set(name, ruleValueToMil(tw, rule?.unit));
+				}
+			}
 			const defaultKey =
-				Object.keys(trackRules).find(k => trackRules[k].isSetDefault) ??
+				Object.keys(trackRules).find(k => (trackRules as any)[k]?.isSetDefault) ??
 				Object.keys(trackRules)[0];
-			const tw = trackRules[defaultKey]?.form?.data?.['1']?.defaultValue;
+			const tw = (trackRules as any)[defaultKey]?.form?.data?.['1']?.defaultValue;
 			if (typeof tw === 'number' && tw > 0) traceWidthMm = tw;
-			trackUnit = trackRules[defaultKey]?.unit;
+			trackUnit = (trackRules as any)[defaultKey]?.unit;
+		}
+
+		// 读取过孔尺寸规则表（Physics['Via Size']：规则名 → 外径/钻孔）
+		const viaSizeRules = cfg?.Physics?.['Via Size'];
+		const viaRuleSize = new Map<string, { dia: number; hole: number }>();
+		let viaDiaMil: number | null = null;
+		let viaHoleMil: number | null = null;
+		if (viaSizeRules && typeof viaSizeRules === 'object') {
+			for (const [name, rule] of Object.entries(viaSizeRules as Record<string, any>)) {
+				const f = rule?.form ?? {};
+				const dia = f.viaOuterdiameterDefault;
+				const hole = f.viaInnerdiameterDefault;
+				if (typeof dia === 'number' && dia > 0 && typeof hole === 'number' && hole > 0) {
+					viaRuleSize.set(name, {
+						dia: ruleValueToMil(dia, rule?.unit),
+						hole: ruleValueToMil(hole, rule?.unit),
+					});
+				}
+			}
+			const viaDefaultKey =
+				Object.keys(viaSizeRules).find(k => (viaSizeRules as any)[k]?.isSetDefault) ??
+				Object.keys(viaSizeRules)[0];
+			const def = viaDefaultKey ? viaRuleSize.get(viaDefaultKey) : undefined;
+			if (def) { viaDiaMil = def.dia; viaHoleMil = def.hole; }
 		}
 
 		// 读取 Hole↔Hole 钻孔边距（Other Spacing/otherClearance.form.hole2Hole，
@@ -138,11 +213,68 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 			trackToPadMil: ruleValueToMil(trackToPadMm, spacingUnit),
 			trackToFillMil: ruleValueToMil(trackToFillMm, spacingUnit),
 			holeToHoleMil: ruleValueToMil(holeToHoleMm, 'mm'),
+			viaDiaMil: viaDiaMil ?? undefined,
+			viaHoleMil: viaHoleMil ?? undefined,
 		};
 
+		// 网络规则（getNetRules）：每个网络的 Track / Via Size 字段是「规则名」，
+		// "default"/null 表示沿用默认规则；悬空引用找不到规则则忽略。网络类 /
+		// 等长组条目的成员在 sub 数组里，成员自身字段优先、类条目字段兜底。
+		const netSizing: Record<string, NetSizing> = {};
+		try {
+			const netRules = await (eda.pcb_Drc as any).getNetRules();
+			const ruleRef = (v: unknown): string | null =>
+				(typeof v === 'string' && v && v.toLowerCase() !== 'default' ? v : null);
+			const applyEntry = (net: string, trackRef: unknown, viaRef: unknown): void => {
+				if (!net) return;
+				const s: NetSizing = netSizing[net] ?? (netSizing[net] = {});
+				const tr = ruleRef(trackRef);
+				if (tr) {
+					const w = trackRuleWidth.get(tr);
+					if (typeof w === 'number' && w > 0) s.traceWidthMil = w;
+				}
+				const vr = ruleRef(viaRef);
+				if (vr) {
+					const v = viaRuleSize.get(vr);
+					if (v) { s.viaDiaMil = v.dia; s.viaHoleMil = v.hole; }
+				}
+				if (s.traceWidthMil === undefined && s.viaDiaMil === undefined && s.viaHoleMil === undefined) {
+					delete netSizing[net];
+				}
+			};
+			if (Array.isArray(netRules)) {
+				for (const item of netRules as any[]) {
+					if (!item) continue;
+					const type = String(item.type ?? '');
+					if (type === 'net') {
+						applyEntry(String(item.name ?? ''), item.Track, item['Via Size']);
+					} else if (Array.isArray(item.sub)) {
+						for (const sub of item.sub) {
+							if (!sub) continue;
+							// 成员自身字段非 default 优先，否则类条目字段兜底
+							const subTrack = ruleRef(sub.Track) ? sub.Track : item.Track;
+							const subVia = ruleRef(sub['Via Size']) ? sub['Via Size'] : item['Via Size'];
+							applyEntry(String(sub.name ?? ''), subTrack, subVia);
+						}
+					}
+				}
+			}
+		} catch (err) {
+			console.warn('[RRouter] [DRCRules] 读取网络规则失败（按默认线宽/过孔）：', err);
+		}
+		if (Object.keys(netSizing).length) rules.netSizing = netSizing;
+
+		const netSizeDesc = Object.entries(netSizing).slice(0, 8).map(([n, s]) => {
+			const parts: string[] = [];
+			if (s.traceWidthMil !== undefined) parts.push(`线宽 ${s.traceWidthMil.toFixed(2)}`);
+			if (s.viaDiaMil !== undefined && s.viaHoleMil !== undefined) parts.push(`过孔 ${s.viaDiaMil.toFixed(1)}/${s.viaHoleMil.toFixed(1)}`);
+			return `${n}: ${parts.join(' ')}`;
+		}).join('，');
+		const viaDesc = `${(rules.viaDiaMil ?? Math.max(24, rules.traceWidthMil * 2)).toFixed(1)}/${(rules.viaHoleMil ?? Math.max(12, rules.traceWidthMil)).toFixed(1)}mil`;
 		onLog?.(
-			`DRC 规则：线宽 ${rules.traceWidthMil.toFixed(2)}mil，Track 间距 ${rules.trackToTrackMil.toFixed(2)}mil，` +
-			`Pad 间距 ${rules.trackToPadMil.toFixed(2)}mil，板框间距 ${rules.trackToBoardMil.toFixed(2)}mil`,
+			`DRC 规则：线宽 ${rules.traceWidthMil.toFixed(2)}mil，过孔 ${viaDesc}，Track 间距 ${rules.trackToTrackMil.toFixed(2)}mil，` +
+			`Pad 间距 ${rules.trackToPadMil.toFixed(2)}mil，板框间距 ${rules.trackToBoardMil.toFixed(2)}mil` +
+			(netSizeDesc ? `；网络规则：${netSizeDesc}${Object.keys(netSizing).length > 8 ? ' …' : ''}` : ''),
 			'info',
 		);
 		return rules;

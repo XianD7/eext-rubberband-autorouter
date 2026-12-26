@@ -13,7 +13,7 @@ import {
 	RBObstacle,
 	buildPolylineObstacle, buildPolygonObstacle,
 } from './rubberband-engine';
-import { DRCRules, fetchDRCRules, applyRouterOptionsToDRC } from './drc-rules';
+import { DRCRules, fetchDRCRules, applyRouterOptionsToDRC, traceWidthForNet, maxTraceWidth } from './drc-rules';
 import { runTightenJob } from './tighten-job';
 import {
 	Pt, WbRunState, WritebackApi, TightenWriteback, SerialQueue, splitRunByWidth,
@@ -286,6 +286,8 @@ export class TopologicalRouter {
 	 * wasm-ready 超时（2026-12-27 实测），且重跑时重复编译 wasm 无意义 ——
 	 * 路由/拉紧共用同一个 Worker，只有取消/出错才 terminate 重建。
 	 */
+	/** 本轮生效的 DRC（含网络线宽/过孔规则）；writeNet 按网络取线宽 */
+	private routeDrc: DRCRules | null = null;
 	private wasmWorker: Worker | null = null;
 	private engine: PlanningEngine | null = null;
 	private forceFinish: (() => void) | null = null;
@@ -392,8 +394,8 @@ export class TopologicalRouter {
 			const looseTracks: TightenTrack[] = [];
 			const toTrack = (net: string, layer: number, width: number, prim: RenderedPrim): TightenTrack =>
 				({ net, layer, width, prim });
-			// 线宽统一口径（与回写现读 readNetCopper 相同）：lineWidth 读成 0/缺失时取 drc.traceWidthMil
-			const trackWidth = (raw: unknown): number => widthOrDefault(raw, drc.traceWidthMil);
+			// 线宽统一口径（与回写现读 readNetCopper 相同）：lineWidth 读成 0/缺失时取 maxTraceWidth(drc)
+			const trackWidth = (raw: unknown): number => widthOrDefault(raw, maxTraceWidth(drc));
 			for (const l of lines as any[]) {
 				const net = String(l.net ?? '');
 				const layer: number = l.layer ?? l.layerId ?? 1;
@@ -521,7 +523,7 @@ export class TopologicalRouter {
 			let session: { halt(): void } | null = null;
 			const wb = new TightenWriteback(api, runs.map((r): WbRunState => ({
 				id: r.id, net: r.net, layer: r.layer, width: r.width, prims: r.prims, origLen: r.origLen,
-			})), this.onLog, () => { session?.halt(); }, statics, drc.traceWidthMil);
+			})), this.onLog, () => { session?.halt(); }, statics, maxTraceWidth(drc));
 			const queue = new SerialQueue();
 			const reportProgress = (message: string): void => {
 				this.onProgress?.({
@@ -652,7 +654,7 @@ export class TopologicalRouter {
 				const layer: number = pl.layerId ?? pl.layer ?? 1;
 				const net: string = pl.net ?? '';
 				if (!net || (layer !== 1 && layer !== 2)) continue;
-				const width = Number(pl.lineWidth) || drc.traceWidthMil;
+				const width = Number(pl.lineWidth) || maxTraceWidth(drc);
 				const pts = parsePolygonPath(pl.polygon?.polygon ?? pl.polygon ?? []);
 				// 至少发出一条 track 才登记为「已精确表示」；不足两点的留在 baseWorld
 				if (pts.length >= 2) represented.add('polyline', pl.primitiveId);
@@ -986,7 +988,7 @@ export class TopologicalRouter {
 
 			if (layer === 11) {
 				// 板框：阻挡所有层（layer=undefined）
-				const r = lw / 2 + drc.trackToBoardMil + drc.traceWidthMil / 2;
+				const r = lw / 2 + drc.trackToBoardMil + maxTraceWidth(drc) / 2;
 				const pts = parsePath(p.polygon?.polygon ?? p.polygon ?? []);
 				if (pts.length >= 2) {
 					obstacles.push(...buildPolylineObstacle(pts, r, undefined, undefined, 'board', true));
@@ -995,7 +997,7 @@ export class TopologicalRouter {
 			}
 			if (layer !== 1 && layer !== 2 && layer !== 12) continue;
 			if (isRepresentedExactly(represented, 'polyline', net, layer, p.primitiveId)) continue;
-			const r = lw / 2 + lineClear + drc.traceWidthMil / 2 + copperMargin;
+			const r = lw / 2 + lineClear + maxTraceWidth(drc) / 2 + copperMargin;
 			const pts = parsePath(p.polygon?.polygon ?? p.polygon ?? []);
 			if (pts.length >= 2) {
 				obstacles.push(...buildPolylineObstacle(pts, r, net || undefined, layer, `poly:${pts[0]?.x},${pts[0]?.y}`));
@@ -1013,7 +1015,7 @@ export class TopologicalRouter {
 				// 就是过孔打在板框上、走线贴边（实测用户板）。口径与 Polyline
 				// 板框一致：阻挡所有层 + trackToBoard 间距。
 				const lw = l.lineWidth ?? 10;
-				const r = lw / 2 + drc.trackToBoardMil + drc.traceWidthMil / 2;
+				const r = lw / 2 + drc.trackToBoardMil + maxTraceWidth(drc) / 2;
 				obstacles.push(...buildPolylineObstacle(
 					[{ x: l.startX ?? 0, y: l.startY ?? 0 }, { x: l.endX ?? 0, y: l.endY ?? 0 }],
 					r, undefined, undefined, 'board', true,
@@ -1023,7 +1025,7 @@ export class TopologicalRouter {
 			if (layer !== 1 && layer !== 2 && layer !== 12) continue;
 			if (isRepresentedExactly(represented, 'line', net, layer, l.primitiveId)) continue;
 			const lw = l.lineWidth ?? 10;
-			const r = lw / 2 + lineClear + drc.traceWidthMil / 2 + copperMargin;
+			const r = lw / 2 + lineClear + maxTraceWidth(drc) / 2 + copperMargin;
 			obstacles.push(...buildPolylineObstacle(
 				[{ x: l.startX ?? 0, y: l.startY ?? 0 }, { x: l.endX ?? 0, y: l.endY ?? 0 }],
 				r, net || undefined, layer, `line:${l.primitiveId ?? ''}`,
@@ -1056,11 +1058,11 @@ export class TopologicalRouter {
 				pts.push({ x: cx + R * Math.cos(ang), y: cy + R * Math.sin(ang) });
 			}
 			if (layer === 11) {
-				const r = lw / 2 + drc.trackToBoardMil + drc.traceWidthMil / 2;
+				const r = lw / 2 + drc.trackToBoardMil + maxTraceWidth(drc) / 2;
 				obstacles.push(...buildPolylineObstacle(pts, r, undefined, undefined, 'board', true));
 			} else if (layer === 1 || layer === 2 || layer === 12) {
 				if (isRepresentedExactly(represented, 'arc', net, layer, o.primitiveId)) continue;
-				const r = lw / 2 + lineClear + drc.traceWidthMil / 2 + copperMargin;
+				const r = lw / 2 + lineClear + maxTraceWidth(drc) / 2 + copperMargin;
 				obstacles.push(...buildPolylineObstacle(pts, r, net || undefined, layer, `arc:${sx.toFixed(0)},${sy.toFixed(0)}`));
 			}
 		}
@@ -1074,7 +1076,7 @@ export class TopologicalRouter {
 			const lw = f.lineWidth ?? 0;
 			const net: string = f.net ?? '';
 			const fillClear = Math.max(drc.trackToFillMil, 10);
-			const r = lw / 2 + fillClear + drc.traceWidthMil / 2 + 2;
+			const r = lw / 2 + fillClear + maxTraceWidth(drc) / 2 + 2;
 			const poly = f.complexPolygon?.polygon ?? f.complexPolygon ?? f.polygon?.polygon ?? f.polygon ?? [];
 			const pts = parsePath(poly);
 			if (pts.length >= 3) {
@@ -1098,7 +1100,7 @@ export class TopologicalRouter {
 				id: `via${obstacles.length}`,
 				kind: 'circle',
 				x: vx, y: vy,
-				r: dia / 2 + viaClear + drc.traceWidthMil / 2 + 0.1,
+				r: dia / 2 + viaClear + maxTraceWidth(drc) / 2 + 0.1,
 				net: vp.net || undefined,
 				layer: undefined,
 				group: `via:${vp.net ?? ''}:${vx.toFixed(1)},${vy.toFixed(1)}`,
@@ -1170,6 +1172,7 @@ export class TopologicalRouter {
 			this.onProgress?.({ stage: '读取规则', percentage: 3, message: '正在读取 DRC 间距规则...' });
 			const drcBase = await fetchDRCRules(this.onLog);
 			const drc = applyRouterOptionsToDRC(drcBase, options);
+			this.routeDrc = drc;
 
 			// 缓存焊盘原始形状（getAllPrimitivesByNet 的焊盘没有 pad/hole 字段）
 			await this.cachePadShapes();
@@ -2258,7 +2261,8 @@ export class TopologicalRouter {
 		await this.deleteNet(name);
 		if (this.currentOptions?.livePreview === false && !force) return;
 
-		const drcWidth = this.currentOptions?.traceWidthMil ?? 10;
+		// 线宽按网络从设计规则取（网络规则 Track 字段）；无规则网用参数窗默认线宽
+		const drcWidth = this.routeDrc ? traceWidthForNet(this.routeDrc, name) : (this.currentOptions?.traceWidthMil ?? 10);
 		const prims = mergePrims(primsRaw);
 		const rec: PrimIdRecord = { lines: [], arcs: [], vias: [] };
 		this.netPrimIds.set(name, rec);
