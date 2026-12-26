@@ -8,6 +8,8 @@
 
 **Tech Stack:** TypeScript 5（严格模式）、WebAssembly（`WebAssembly.instantiate` / `WebAssembly.Memory`）、Web Worker、esbuild 0.19、嘉立创 EDA 专业版扩展 API（`eda.sys_FileSystem.getExtensionFile`）。
 
+> **实施偏差（已落地）：** 下文 Task 2 写的「在 `routeBetweenEndpointsImpl` 开头接入」最终改为接在 `solveMulti()` 开头（每级走廊裁剪各自调用一次，下游 `validatePrimsWithGrid` 复验仍在 TS）。原因是 `routeBetweenEndpointsImpl` 内部有多级走廊循环，接到它开头会绕过每级裁剪后的重复求解。其余按原计划实施。
+
 ---
 
 ## 背景与已验证事实（实现时不要重新调查）
