@@ -60,7 +60,7 @@ npm run build
 2. 菜单栏 → **橡皮筋布线器** → **开始布线...**
 3. 弹窗分两个标签页：
    - **设置**：选择布线引擎、走线宽度与布线层；需要更多选项时点开 **高级设置**
-   - **布线网络**：勾选要布的网络，默认排除 GND（在工具栏取消「排除 GND」或手动勾选即可参与布线）
+   - **布线网络**：勾选要布的网络；GND 默认参与布线，勾选「排除 GND」或在列表中取消勾选即可跳过
 4. 点击 **开始布线**，进度窗口显示进度、布通率、飞线布通率、统计与运行日志；过程中可随时 **停止**，关闭窗口也会停止布线（已写入的走线保留）
 5. 完成后可点 **重跑**（按上次参数）或 **设置**（改参数再布）
 
@@ -90,7 +90,7 @@ npm run build
 | 布线引擎 | RRouter | 见上表；引擎旁的问号可悬停查看说明 |
 | 走线宽度 | 10 mil | 仅 RRouter。铜线宽度，同时影响障碍外扩半径；越宽越难穿插 |
 | 布线层 | 顶层 + 底层 | 顶层固定启用；单面板自动禁用底层；关闭底层即单层布线 |
-| 布线网络 | 全部（排除 GND） | 在「布线网络」标签页勾选；未勾选的网络保持画布现状，仍作为障碍 |
+| 布线网络 | 全部（含 GND） | 在「布线网络」标签页勾选；未勾选的网络保持画布现状，仍作为障碍 |
 
 **高级设置（默认折叠，点开可用）**
 
@@ -218,7 +218,7 @@ Then in EasyEDA Pro choose **Extension Manager → Install from local folder** a
 2. Menu bar → **橡皮筋布线器** → **开始布线...** (Start Routing...)
 3. The dialog has two tabs:
    - **Settings**: routing engine, trace width and routing layers; open **Advanced Settings** for more options
-   - **Nets**: choose which nets to route; GND is excluded by default (uncheck "Exclude GND" or tick it manually to include it)
+   - **Nets**: choose which nets to route; GND is included by default (tick "Exclude GND" or untick it in the list to skip it)
 4. Click **Start Routing**. The progress window shows progress, net / fly-line completion rates, statistics and logs. You can **Stop** at any time, and closing the window also stops routing (traces already written stay)
 5. When finished, click **Rerun** (same options) or **Settings** (change options and run again)
 
@@ -248,7 +248,7 @@ When JRouter / HRouter is selected, options that only apply to RRouter are hidde
 | Routing engine | RRouter | See the table above; hover the `?` next to the engine for details |
 | Trace width | 10 mil | RRouter only. Trace width; also inflates obstacles — wider is harder to route |
 | Routing layers | Top + Bottom | Top is always enabled; disabled automatically on single-sided boards; uncheck Bottom for single-layer routing |
-| Nets | All (GND excluded) | Tick nets in the **Nets** tab; unticked nets stay untouched and still act as obstacles |
+| Nets | All (GND included) | Tick nets in the **Nets** tab; unticked nets stay untouched and still act as obstacles |
 
 **Advanced (collapsed by default)**
 

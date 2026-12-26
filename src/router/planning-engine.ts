@@ -7702,7 +7702,9 @@ export class PlanningEngine {
 			const runs = await this.solveViaRuns(name, orig0, origVias);
 			if (runs) {
 				if (renderedLength(runs.prims) < renderedLength(orig0) - 0.5) return runs;
-				return fail(`不够短(${(renderedLength(orig0) - renderedLength(runs.prims)).toFixed(0)}mil,孔不变)`);
+				// 逐段重解没缩短：不要就此判「不够短」直接圆角了事 —— 继续走
+				// 下面的 MST 整网重解（带过孔的 L 形/135° 折线单段收益小，但
+				// 整网按焊盘对重新最短路径可以真正拉直，2026-12-27 用户反馈）。
 			}
 			// null = 断链/分支 → MST 路径
 		}

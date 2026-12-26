@@ -1164,7 +1164,7 @@ export class TopologicalRouter {
 			// 默认排除地网络（GND/VSS/AGND/DGND…）：地通常是铺铜/手工走线，
 			// 自动布线只会把它当围墙并和信号抢通道。排除后既不参与布线，
 			// 也不在 clearExistingTraces 里被清理（排除网的既有走线保持现状）。
-			if (options.excludeGnd !== false) {
+			if (options.excludeGnd === true) {
 				const groundNames = [...padMap.keys()].filter(isGroundNetName);
 				const nonGround = padMap.size - groundNames.length;
 				if (groundNames.length && nonGround > 0) {
@@ -1202,7 +1202,11 @@ export class TopologicalRouter {
 				//（case9 最难 7 网批 445s 仍在界内），超时/undefined 的批**二分细分
 				// 重试**（12→6→3，floor 3）：小批已知能成。
 				const allNames = networks.map(n => n.name);
-				const BATCH = 12;
+				// 小网络板（≤ 24 网）一次委托全部：拆批会让内置路由器把前批走线当
+				// 障碍、每批重复初始化（17 网板实测拆 12+5 两批，明显慢于在 EDA
+				// 手动点一次内置布线，还反复闪烁）。大网络板仍按 12 网拆批规避
+				// BETA API 大清单挂死（见上方注释）。
+				const BATCH = allNames.length <= 24 ? allNames.length : 12;
 				const routedAcc = new Set<string>();
 					// 违规但保留几何的网（不进修复名单，防价值摧毁）
 					const violatingAcc = new Set<string>();
@@ -1314,15 +1318,48 @@ export class TopologicalRouter {
 						const staticWorld = await this.collectStaticObstacles(drc);
 						const eng = new PlanningEngine();
 						const optimized = await eng.postProcessImportedNets(entries, drc, networks.flatMap(n => n.pads), staticWorld, (m, l) => this.onLog?.(m, l));
-						// 回写：整批清掉原几何，逐网写优化结果
-						await this.purgeManagedNets(new Set(entries.map(e => e.name)));
+						// 回写：只重写几何有变化的网，且逐网「删旧→写新」。
+						// 原实现先全板 purgeManagedNets 再逐网重写，观感是整板走线
+						// 消失再重画（闪烁）；未变网保留内置路由器画布几何不动。
+						const changedEntries = optimized.filter(e => {
+							if (!e.prims.length) return false;
+							const orig = byNet.get(e.name);
+							return !orig || !sameNetGeometry(orig.prims, orig.vias, e.prims, e.vias);
+						});
+						const changedSet = new Set(changedEntries.map(e => e.name));
+						const staleByNet = new Map<string, { lines: string[]; arcs: string[]; vias: string[] }>();
+						const collectStale = async (
+							cls: 'pcb_PrimitiveLine' | 'pcb_PrimitiveArc' | 'pcb_PrimitiveVia',
+							key: 'lines' | 'arcs' | 'vias',
+						): Promise<void> => {
+							try {
+								const items = await (eda as any)[cls].getAll();
+								for (const o of items ?? []) {
+									const net = String(o?.net ?? '');
+									if (!changedSet.has(net)) continue;
+									const id = o?.primitiveId;
+									if (typeof id !== 'string' || !id) continue;
+									let rec = staleByNet.get(net);
+									if (!rec) { rec = { lines: [], arcs: [], vias: [] }; staleByNet.set(net, rec); }
+									rec[key].push(id);
+								}
+							} catch { /* 旧图元收集失败：留给后续对账清理 */ }
+						};
+						await collectStale('pcb_PrimitiveLine', 'lines');
+						await collectStale('pcb_PrimitiveArc', 'arcs');
+						await collectStale('pcb_PrimitiveVia', 'vias');
 						this.netPrimIds.clear();
-						for (const e of optimized) {
-							if (!e.prims.length) continue;
+						for (const e of changedEntries) {
+							const rec = staleByNet.get(e.name);
+							if (rec) {
+								if (rec.lines.length) await this.deleteExisting('pcb_PrimitiveLine', rec.lines);
+								if (rec.arcs.length) await this.deleteExisting('pcb_PrimitiveArc', rec.arcs);
+								if (rec.vias.length) await this.deleteExisting('pcb_PrimitiveVia', rec.vias);
+							}
 							await this.writeNet(e.name, e.prims, e.vias, true);
 						}
 						const changed = optimized.filter(e => e.changed).length;
-						this.onLog?.(`形态优化完成：${optimized.length} 网（${changed} 网有缩短）`, 'info');
+						this.onLog?.(`形态优化完成：${optimized.length} 网（${changed} 网有缩短，重写 ${changedEntries.length} 网）`, 'info');
 
 						// ── DRC 违规归属降级（诚实口径）：内置引擎产物可能带间距违规
 						//（case9 拆批实测 ~70 处 SMD Pad to Track / Track to Via 等）。
