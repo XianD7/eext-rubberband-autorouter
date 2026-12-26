@@ -16,12 +16,12 @@ export type RRouterSolverKind = 'ts' | 'wasm';
  * - 'wasm' ：外部编译的 WASM 模块（扩展包内 `dist/rb-solver.wasm`）
  *
  * 迁移路径：
- * 1. 保持 'ts'，用 `test/routing-wasm-parity-test.ts` 逐位对拍验证 WASM 正确性
- * 2. 对拍全绿后改成 'wasm'，跑整板回归（布通率 / DRC / 回归哈希）
+ * 1. 保持 'ts'，用 `test/routing-wasm-parity-test.ts` 逐位对拍验证 WASM 正确性（已通过：5 组用例 + 1000 组随机 fuzz 逐位一致）
+ * 2. 对拍全绿后改成 'wasm'，跑整板回归（布通率 / DRC / 回归哈希）← 当前阶段
  * 3. WASM 稳定后 **删除 TS 实现**（`solveMulti` 及其依赖）与对拍测试，
  *    本文件只保留 'wasm'，回退分支随之删除
  */
-export const RROUTER_SOLVER: RRouterSolverKind = 'ts';
+export const RROUTER_SOLVER: RRouterSolverKind = 'wasm';
 
 /**
  * WASM 模式下，WASM 不可用或单次求解失败时，是否回退到 TS 实现
