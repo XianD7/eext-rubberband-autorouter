@@ -103,23 +103,6 @@ npm run build
 - RRouter 布通率偏低（<85%）时，日志会建议切换到 JRouter / HRouter
 - J/H 引擎的走线写入画布后，插件会对结果做橡皮筋拉紧与切线圆角，再刷新画布
 
-### WASM 求解内核（编译期开关，实验）
-
-`src/router/solver-config.ts` 的 `RROUTER_SOLVER` 决定 **RRouter 内部**用哪套求解器算路径
-（注意：这不是界面上的引擎选择；界面那三项管的是「谁来布」）：
-
-- `'ts'`（默认）：插件自带的 TypeScript 实现（可视图切点图 + Dijkstra）
-- `'wasm'`：外部编译的 WASM 模块（扩展包内 `dist/rb-solver.wasm`）
-
-要点：
-
-- 该 .wasm 由外部（如 MoonBit）按 [`docs/WASM-SOLVER-ABI.md`](docs/WASM-SOLVER-ABI.md) 编译；
-- 插件用 `eda.sys_FileSystem.getExtensionFile` 从扩展安装目录读取它
-  （扩展沙箱内 `fetch()` 被客户端禁用、XHR 不可用，这是唯一可行路径）；
-- 找不到文件、或单次求解失败时，**自动回退插件自带的 TS 求解器**，布线不中断；
-- 寻路与拉紧两条链共用同一个注入点（`solveMulti` 内部），因此拉紧的阶段 2/3
-  （A* 重解、整网 MST 重布）自动走同一套内核。
-
 ## 参数说明
 
 | 参数 | 默认值 | 说明 |

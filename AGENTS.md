@@ -46,9 +46,13 @@ Web Worker  src/worker/planning-worker.ts（构建期内联为 IIFE 字符串）
 
 WASM 求解内核的注入点在 `visibility-router.ts` 的 `solveMulti()` 内部
 （`setPathSolver`）：上游管道/走廊裁剪与下游净距复验仍留 TS，外部求解器只替换
-「切点图 + Dijkstra + 渲染」。寻路与拉紧的阶段 2/3 自动复用同一注入点。
+「切点图 + Dijkstra + 渲染」。寻路与拉紧的阶段 2/3 自动复用同一注入点
+（拉紧是独立 Worker 实例，拓扑路由在两条链上都做了 `tryInitWasm` 握手）。
 ABI 契约：`docs/WASM-SOLVER-ABI.md`；产物：`dist/rb-solver.wasm`（经
-`eda.sys_FileSystem.getExtensionFile` 读取，主线程 → postMessage → Worker）。
+`eda.sys_FileSystem.getExtensionFile` 读取，主线程 → postMessage → Worker；
+扩展沙箱内 fetch 被禁用、XHR 未定义，这是唯一可行路径）。
+找不到文件或单次求解失败时回退 TS 求解器（由 `WASM_FALLBACK_TO_TS` 控制是否允许回退，
+`setPathSolver(solver, { allowFallback })`）；对拍测试：`test/routing-wasm-parity-test.ts`。
 
 ---
 
