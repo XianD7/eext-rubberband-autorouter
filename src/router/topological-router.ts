@@ -28,6 +28,7 @@ import {
 } from './planning-engine';
 import { createPlanningWorker, isWorkerSupported } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
+import { RROUTER_SOLVER } from './solver-config';
 import {
 	RouterUiOptions, RouteStats, RouteSummary, BoardInspection,
 } from '../types/router-params';
@@ -52,6 +53,36 @@ interface PrimIdRecord {
 	lines: any[];
 	arcs: any[];
 	vias: any[];
+}
+
+/**
+ * 从扩展安装目录读取文件字节（WASM 求解内核用）
+ *
+ * 为什么不用 fetch：扩展沙箱内 fetch() 被客户端明确禁用（"[ERROR][pro-api]
+ * 扩展内 fetch() 方法已被禁用"），XMLHttpRequest 也未定义。唯一可行路径是
+ * EDA 的文件 API：eda.sys_FileSystem.getExtensionFile 读扩展安装目录下的文件。
+ *
+ * @param relativePath 相对扩展安装目录的路径，如 'dist/rb-solver.wasm'
+ * @returns 字节；读不到时返回 null（调用方回退 TS 求解器）
+ */
+async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array | null> {
+	try {
+		const fs = (eda as any)?.sys_FileSystem;
+		if (!fs || typeof fs.getExtensionFile !== 'function') {
+			console.warn('[WASM] 当前环境无 sys_FileSystem.getExtensionFile');
+			return null;
+		}
+		const file = await fs.getExtensionFile(relativePath);
+		if (!file) {
+			console.warn(`[WASM] 扩展内找不到 ${relativePath}`);
+			return null;
+		}
+		const buf = new Uint8Array(await file.arrayBuffer());
+		return buf.byteLength ? buf : null;
+	} catch (err) {
+		console.warn(`[WASM] 读取 ${relativePath} 失败:`, err);
+		return null;
+	}
 }
 
 function primitiveIdOf(created: unknown): string {
@@ -504,6 +535,8 @@ export class TopologicalRouter {
 			const worker = isWorkerSupported() ? createPlanningWorker() : null;
 			if (worker) {
 				this.tightenWorker = worker;
+				// WASM 求解内核：拉紧 Worker 是独立实例，需单独握手（否则阶段 2/3 走 TS）
+				await this.tryInitWasm(worker);
 				const ws = startWorkerSession(worker as any, queue, jobMsg, handle, {
 					onTerminate: () => { this.tightenWorker = null; this.tightenCancel = null; },
 				});
@@ -1408,6 +1441,7 @@ export class TopologicalRouter {
 			let result: PlanningResult;
 			if (worker) {
 				this.onLog?.('规划引擎：Web Worker（主线程不参与计算）', 'info');
+				await this.tryInitWasm(worker);
 				result = await this.planInWorker(worker, input);
 			} else {
 				this.onLog?.('当前环境不支持 Web Worker，回退到主线程计算', 'warn');
@@ -1578,6 +1612,53 @@ export class TopologicalRouter {
 			this.stopLiveTimer();
 			this.isRouting = false;
 		}
+	}
+
+	/**
+	 * 编译期开关为 wasm 时，给 Worker 送 .wasm 字节并握手。
+	 * 返回是否成功加载 —— 失败不影响后续流程（Worker 走 TS 求解器）。
+	 */
+	private async tryInitWasm(worker: Worker): Promise<boolean> {
+		if (RROUTER_SOLVER !== 'wasm') return false;
+		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
+		if (!bytes) {
+			this.onLog?.('WASM 求解内核：读不到 dist/rb-solver.wasm，回退 TS 求解器', 'warn');
+			return false;
+		}
+		const ready = await this.initWasmInWorker(worker, bytes);
+		this.onLog?.(ready
+			? 'WASM 求解内核：已加载'
+			: 'WASM 求解内核：加载失败，回退 TS 求解器', ready ? 'info' : 'warn');
+		return ready;
+	}
+
+	/**
+	 * 给 Worker 送 .wasm 字节并等待 ack。
+	 * 超时 15s（实例化正常在毫秒级；超时说明模块有问题，不能拖住布线）。
+	 */
+	private initWasmInWorker(worker: Worker, bytes: Uint8Array): Promise<boolean> {
+		return new Promise<boolean>((resolve) => {
+			let settled = false;
+			const finish = (ok: boolean): void => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(timer);
+				worker.onmessage = null;
+				worker.onerror = null;
+				resolve(ok);
+			};
+			const timer = setTimeout(() => finish(false), 15000);
+			worker.onmessage = (ev: MessageEvent) => {
+				if (ev.data?.type === 'wasm-ready') finish(!!ev.data.ok);
+			};
+			worker.onerror = () => finish(false);
+			try {
+				// transfer 字节所有权：避免主线程再持有这份 .wasm
+				worker.postMessage({ type: 'init-wasm', bytes: bytes.buffer }, [bytes.buffer]);
+			} catch {
+				finish(false);
+			}
+		});
 	}
 
 	/** 在 Worker 中规划；每完成一个网络即把结果交给主线程写入 */
