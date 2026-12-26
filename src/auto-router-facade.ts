@@ -62,9 +62,9 @@ export class AutoRouterFacade {
 			void this.bridge.open(
 				PARAMS_ID,
 				'/iframe/params.html',
-				528, // 原 880：收窄 40%，避免遮挡画布（单栏纵向滚动）
-				680,
-				'橡皮筋自动布线 · 参数',
+				372, // 与进度窗口同宽（原 880）：设置/网络改 tab 切换，避免遮挡画布
+				560,
+				'橡皮筋自动布线 · 布线',
 				{
 					onReady: (send) => {
 						send({

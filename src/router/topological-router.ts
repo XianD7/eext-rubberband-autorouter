@@ -28,11 +28,12 @@ import {
 } from './planning-engine';
 import { createPlanningWorker, isWorkerSupported } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
-import { RROUTER_SOLVER } from './solver-config';
+import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './solver-config';
 import {
 	RouterUiOptions, RouteStats, RouteSummary, BoardInspection,
 } from '../types/router-params';
 import { RoutingProgress } from '../types';
+import { showSuccess, showWarning } from '../utils/toast';
 
 /** 拉紧：随消息发给 Worker 的「不属于任何 run 的带网络走线」 */
 interface TightenTrack { net: string; layer: number; width: number; prim: RenderedPrim }
@@ -66,23 +67,31 @@ interface PrimIdRecord {
  * @returns 字节；读不到时返回 null（调用方回退 TS 求解器）
  */
 async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array | null> {
-	try {
-		const fs = (eda as any)?.sys_FileSystem;
-		if (!fs || typeof fs.getExtensionFile !== 'function') {
-			console.warn('[WASM] 当前环境无 sys_FileSystem.getExtensionFile');
-			return null;
-		}
-		const file = await fs.getExtensionFile(relativePath);
-		if (!file) {
-			console.warn(`[WASM] 扩展内找不到 ${relativePath}`);
-			return null;
-		}
-		const buf = new Uint8Array(await file.arrayBuffer());
-		return buf.byteLength ? buf : null;
-	} catch (err) {
-		console.warn(`[WASM] 读取 ${relativePath} 失败:`, err);
+	const fs = (eda as any)?.sys_FileSystem;
+	if (!fs || typeof fs.getExtensionFile !== 'function') {
+		console.warn('[WASM] 当前环境无 sys_FileSystem.getExtensionFile');
 		return null;
 	}
+	// 不同客户端对「扩展内相对路径」的写法可能有差异：依次尝试几种等价写法
+	const candidates = [relativePath, './' + relativePath, '/' + relativePath];
+	let lastErr: unknown = null;
+	for (const uri of candidates) {
+		try {
+			const file = await fs.getExtensionFile(uri);
+			if (!file) {
+				console.warn(`[WASM] 扩展内找不到 ${uri}`);
+				continue;
+			}
+			const buf = new Uint8Array(await file.arrayBuffer());
+			if (buf.byteLength) return buf;
+			console.warn(`[WASM] 扩展内文件为空: ${uri}`);
+		} catch (err) {
+			lastErr = err;
+			console.warn(`[WASM] 读取 ${uri} 失败:`, err);
+		}
+	}
+	if (lastErr) console.warn(`[WASM] 读取 ${relativePath} 失败（全部候选路径）:`, lastErr);
+	return null;
 }
 
 /** 开关为 ts 时的 console 提示只打一次（plan/tighten 各建一个 Worker，会调两次 tryInitWasm） */
@@ -525,6 +534,9 @@ export class TopologicalRouter {
 						}
 						if (!wb.halted) await breathe();
 					});
+				} else if (m.type === 'log') {
+					// Worker 运行日志（含 WASM 求解器状态/首个求解/统计）→ 宿主 onLog（console + 日志面板）
+					this.onLog?.(m.message, m.level);
 				} else if (m.type === 'tightenDone') {
 					this.onLog?.(
 						`重解阶段：尝试 ${m.solveAttempts ?? 0} 段，采纳 ${m.solved ?? 0} 段，整网重布 ${m.rewritten ?? 0} 网，耗时 ${m.solveMs ?? 0}ms`,
@@ -1631,20 +1643,27 @@ export class TopologicalRouter {
 		}
 		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
 		if (!bytes) {
-			console.warn('[WASM] 主线程：读不到 dist/rb-solver.wasm，回退 TS 求解器');
-			this.onLog?.('WASM 求解内核：读不到 dist/rb-solver.wasm，回退 TS 求解器', 'warn');
+			// 读不到 .wasm 也要通知 Worker：Worker 收到空字节会走「加载失败」分支并按
+			// WASM_FALLBACK_TO_TS 设定回退策略 —— 禁止回退时后续注入点直接判无解，
+			// 而不是静默用 TS 实现（否则开关看起来「没生效」）。
+			const tail = WASM_FALLBACK_TO_TS ? '回退 TS 求解器' : '禁止回退 → 本次布线将判无解';
+			console.warn('[WASM] 主线程：读不到 dist/rb-solver.wasm，' + tail);
+			this.onLog?.(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`, 'warn');
+			showWarning(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`);
+			await this.initWasmInWorker(worker, new Uint8Array(0));
 			return false;
 		}
 		const res = await this.initWasmInWorker(worker, bytes);
 		if (res.ok) {
 			console.log(`[WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
+			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
+			this.onLog?.('WASM 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
 		} else {
-			console.warn(`[WASM] 主线程：WASM 求解内核加载失败，回退 TS 求解器 —— ${res.error ?? '未知原因'}`);
+			const tail = WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解';
+			console.warn(`[WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
+			showWarning(`WASM 求解内核加载失败${tail}（${res.error ?? '未知原因'}）`);
+			this.onLog?.(`WASM 求解内核：加载失败（${res.error ?? '未知原因'}）${tail}`, 'warn');
 		}
-		this.onLog?.(res.ok
-			? 'WASM 求解内核：已加载启用（后续求解由 WASM 执行）'
-			: `WASM 求解内核：加载失败，回退 TS 求解器（${res.error ?? '未知原因'}）`,
-			res.ok ? 'info' : 'warn');
 		return res.ok;
 	}
 

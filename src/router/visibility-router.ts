@@ -23,6 +23,9 @@ import {
 } from './rubberband-engine';
 import { getPathSolver, isPathSolverFallbackAllowed } from './path-solver';
 
+/** 「外部求解器未注册且禁止回退」只告警一次（否则每个走廊级别都刷屏） */
+let warnedNoSolver = false;
+
 export interface RouteConnectionResult {
 	ok: boolean;
 	/** 精确图元序列（直线 + 圆弧） */
@@ -1124,7 +1127,17 @@ async function solveMulti(
 	// 外部实现无解或抛异常 → 继续走下面的 TS 实现（布线不中断）。
 	{
 		const solver = getPathSolver();
-		if (solver) {
+		if (!solver) {
+			// 未注册 + 禁止回退（编译开关 wasm、WASM_FALLBACK_TO_TS=false，且模块没加载/握手失败）：
+			// 不再静默走 TS，直接判无解，让「WASM 没生效」暴露出来，而不是看起来一切正常。
+			if (!isPathSolverFallbackAllowed()) {
+				if (!warnedNoSolver) {
+					warnedNoSolver = true;
+					console.warn('[WASM] 外部求解器未注册且禁止回退 TS —— 直接判无解（检查 dist/rb-solver.wasm 与初始化日志）');
+				}
+				return { ok: false, prims: [] };
+			}
+		} else {
 			try {
 				const ext = await solver({
 					srcCands,

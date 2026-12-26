@@ -270,6 +270,236 @@ async function fetchDRCRules(onLog) {
   }
 }
 
+// src/router/visibility-router.ts
+function hypotFast(a, b) {
+  a = Math.abs(a);
+  b = Math.abs(b);
+  let m = 0;
+  if (a === a && a > m)
+    m = a;
+  if (b === b && b > m)
+    m = b;
+  if (m === Infinity)
+    return Infinity;
+  if (a !== a || b !== b)
+    return NaN;
+  if (m === 0)
+    return 0;
+  const n1 = a / m, n2 = b / m;
+  return Math.sqrt(n1 * n1 + n2 * n2) * m;
+}
+function hypotSelfCheck() {
+  const special = [0, -0, 1, -1, 1e-310, 1e300, -1e300, 5e-324, Infinity, -Infinity, NaN, 0.1, 3, 4, 1234.5678];
+  for (const a of special)
+    for (const b of special) {
+      if (!Object.is(Math.hypot(a, b), hypotFast(a, b)))
+        return false;
+    }
+  let st = 2654435769;
+  const rnd = () => {
+    st ^= st << 13;
+    st >>>= 0;
+    st ^= st >>> 17;
+    st ^= st << 5;
+    st >>>= 0;
+    return st / 4294967296;
+  };
+  for (let i = 0; i < 2e4; i++) {
+    const sc = Math.pow(10, Math.floor(rnd() * 9) - 3);
+    const a = (rnd() - 0.5) * sc * 1e3, b = (rnd() - 0.5) * sc * 1e3;
+    if (Math.hypot(a, b) !== hypotFast(a, b))
+      return false;
+  }
+  return true;
+}
+var HYPOT_FAST_OK = hypotSelfCheck();
+
+// src/router/grid-router.ts
+var D8DX = new Int8Array([1, -1, 0, 0, 1, 1, -1, -1]);
+var D8DY = new Int8Array([0, 0, 1, -1, 1, -1, 1, -1]);
+var LOS_JUMP = new Int32Array(256);
+for (let c = 1; c < 256; c++)
+  LOS_JUMP[c] = Math.max(0, Math.floor(2.5 * (c - 1) - 1e-6));
+var D8W = new Float64Array([1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2]);
+var MinHeap = class {
+  keys = new Float64Array(4096);
+  vals = new Int32Array(4096);
+  n = 0;
+  get size() {
+    return this.n;
+  }
+  clear() {
+    this.n = 0;
+  }
+  push(key, val) {
+    let n = this.n;
+    if (n === this.keys.length) {
+      const nk = new Float64Array(n * 2);
+      nk.set(this.keys);
+      this.keys = nk;
+      const nv = new Int32Array(n * 2);
+      nv.set(this.vals);
+      this.vals = nv;
+    }
+    const keys = this.keys, vals = this.vals;
+    this.n = n + 1;
+    while (n > 0) {
+      const p = n - 1 >> 1;
+      if (keys[p] <= key)
+        break;
+      keys[n] = keys[p];
+      vals[n] = vals[p];
+      n = p;
+    }
+    keys[n] = key;
+    vals[n] = val;
+  }
+  pop() {
+    const keys = this.keys, vals = this.vals;
+    const top = vals[0];
+    const n = --this.n;
+    if (n > 0) {
+      const key = keys[n], val = vals[n];
+      let i = 0;
+      for (; ; ) {
+        const l = i * 2 + 1;
+        if (l >= n)
+          break;
+        const r = l + 1;
+        let m = i, mk = key;
+        if (keys[l] < mk) {
+          m = l;
+          mk = keys[l];
+        }
+        if (r < n && keys[r] < mk) {
+          m = r;
+          mk = keys[r];
+        }
+        if (m === i)
+          break;
+        keys[i] = keys[m];
+        vals[i] = vals[m];
+        i = m;
+      }
+      keys[i] = key;
+      vals[i] = val;
+    }
+    return top;
+  }
+};
+var GridScratch = class {
+  cap = 0;
+  busy = false;
+  dirty = false;
+  searching = false;
+  nt = 0;
+  goalIds = [];
+  blocked = new Uint8Array(0);
+  viaBlocked = new Uint8Array(0);
+  penalty = new Float32Array(0);
+  stamp = new Int32Array(0);
+  gScore = new Float64Array(0);
+  lazyG = new Float64Array(0);
+  cameFrom = new Int32Array(0);
+  lazyParent = new Int32Array(0);
+  closed = new Uint8Array(0);
+  goalMark = new Uint8Array(0);
+  touched = new Int32Array(0);
+  clr = new Uint8Array(0);
+  vis = new Uint8Array(0);
+  qa = new Int32Array(0);
+  qb = new Int32Array(0);
+  heap = new MinHeap();
+  ensure(total) {
+    if (total <= this.cap && !this.dirty)
+      return;
+    if (total > this.cap) {
+      const cap = Math.max(total, Math.ceil(this.cap * 1.25));
+      this.cap = cap;
+      this.blocked = new Uint8Array(cap);
+      this.viaBlocked = new Uint8Array(0);
+      this.penalty = new Float32Array(0);
+      this.stamp = new Int32Array(0);
+      this.gScore = new Float64Array(cap);
+      this.lazyG = new Float64Array(cap);
+      this.cameFrom = new Int32Array(cap);
+      this.lazyParent = new Int32Array(cap);
+      this.closed = new Uint8Array(cap);
+      this.goalMark = new Uint8Array(cap);
+      this.touched = new Int32Array(cap);
+      this.clr = new Uint8Array(0);
+      this.vis = new Uint8Array(0);
+      this.qa = new Int32Array(0);
+      this.qb = new Int32Array(0);
+    }
+    this.gScore.fill(Infinity);
+    this.lazyG.fill(Infinity);
+    this.cameFrom.fill(-1);
+    this.lazyParent.fill(-1);
+    this.closed.fill(0);
+    this.goalMark.fill(0);
+    this.dirty = false;
+    this.searching = false;
+  }
+  /** 取清零后的 total 长度占据类数组（按需分配） */
+  zeroed(key, total, ctor) {
+    let arr = this[key];
+    if (arr.length < total) {
+      arr = new ctor(this.cap);
+      this[key] = arr;
+    } else
+      arr.fill(0, 0, total);
+    return arr;
+  }
+  /** LOS 清距用：按 total 取（内容由调用方逐层完整覆写，无需清零） */
+  clearance(total) {
+    if (this.clr.length < total)
+      this.clr = new Uint8Array(this.cap);
+    return this.clr;
+  }
+  /** 可达性 BFS 用：vis 清零，队列备好 */
+  bfsBuffers(total) {
+    if (this.vis.length < total) {
+      this.vis = new Uint8Array(this.cap);
+      this.qa = new Int32Array(this.cap);
+      this.qb = new Int32Array(this.cap);
+    } else
+      this.vis.fill(0, 0, total);
+  }
+  /** 调用结束：只还原搜索期间写过的格 */
+  finish() {
+    if (this.searching) {
+      const t = this.touched, n = this.nt;
+      if (n * 4 > this.cap) {
+        this.gScore.fill(Infinity);
+        this.lazyG.fill(Infinity);
+        this.cameFrom.fill(-1);
+        this.lazyParent.fill(-1);
+        this.closed.fill(0);
+      } else {
+        const g = this.gScore, lg = this.lazyG, cf = this.cameFrom, lp = this.lazyParent, cl = this.closed;
+        for (let k = 0; k < n; k++) {
+          const id = t[k];
+          g[id] = Infinity;
+          lg[id] = Infinity;
+          cf[id] = -1;
+          lp[id] = -1;
+          cl[id] = 0;
+        }
+      }
+      this.searching = false;
+    }
+    for (const id of this.goalIds)
+      this.goalMark[id] = 0;
+    this.goalIds.length = 0;
+  }
+};
+var POOL = new GridScratch();
+
+// src/router/spatial-index.ts
+var KEY_OFF = 1 << 15;
+var KEY_MUL = 1 << 16;
+
 // src/router/planning-engine.ts
 function isGroundNetName(name) {
   const upper = name.trim().toUpperCase();
