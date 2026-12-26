@@ -21,6 +21,7 @@
 import {
 	RBObstacle, RBPrimitive, capsuleToCircles, pointSegDist, dist,
 } from './rubberband-engine';
+import { getPathSolver } from './path-solver';
 
 export interface RouteConnectionResult {
 	ok: boolean;
@@ -1116,6 +1117,30 @@ async function solveMulti(
 	const cancelled = (): boolean => {
 		try { return isCancelled?.() === true; } catch { return false; }
 	};
+	// ── 外部求解器（WASM 引擎）──
+	// 切在 solveMulti 这一层：上游的管道/走廊裁剪与下游的净距复验仍在本模块，
+	// 外部实现只替换「切点图 + Dijkstra + 渲染」。这样每一级（管道级、
+	// 走廊 150/500）都走同一套外部内核，语义与 TS 实现一致。
+	// 外部实现无解或抛异常 → 继续走下面的 TS 实现（布线不中断）。
+	{
+		const solver = getPathSolver();
+		if (solver) {
+			try {
+				const ext = await solver({
+					srcCands,
+					dstCands,
+					obstacles,
+					net,
+					reach: Number((globalThis as any).__RB_VR_REACH__) || 800,
+					budgetMs: Math.max(0, deadline - Date.now()),
+					allowInnerTangent: !!(globalThis as any).__RB_VR_INNER__,
+				});
+				if (ext && ext.ok && ext.prims.length) return ext;
+			} catch (err) {
+				console.warn('[VR] 外部求解器失败，回退 TS 实现:', err);
+			}
+		}
+	}
 	// 分相计时（__RB_DEBUG__ 时输出）：定位单次求解的耗时大头
 	const __t0 = Date.now();
 	let __mark = __t0, __tPair = 0, __tTerm = 0, __tArc = 0, __tDij = 0;
