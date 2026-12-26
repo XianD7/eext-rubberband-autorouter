@@ -48,6 +48,10 @@ export interface SolveCircle {
 	bulge: number;
 	flags: number;
 	groupId: number;
+	/** 网络编号：同网络的圆同编号（≥1）；0 = 无网络。链容差判定用 */
+	netId: number;
+	/** 所在层（-1 = 阻挡所有层，如板框）。链容差判定用 */
+	layer: number;
 }
 
 export interface SolveEndpoint {
@@ -116,8 +120,8 @@ export function packSolveRequest(req: SolveRequest): Uint8Array {
 		dv.setFloat64(off + 24, c.bulge, true);
 		dv.setUint32(off + 32, c.flags, true);
 		dv.setUint32(off + 36, c.groupId, true);
-		dv.setUint32(off + 40, 0, true);
-		dv.setUint32(off + 44, 0, true);
+		dv.setUint32(off + 40, c.netId, true);
+		dv.setInt32(off + 44, c.layer, true);
 		off += WASM_CIRCLE_STRIDE;
 	}
 	return new Uint8Array(buf);

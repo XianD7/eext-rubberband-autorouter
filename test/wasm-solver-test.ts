@@ -118,6 +118,8 @@ async function main(): Promise<void> {
 					r: dv.getFloat64(circOff + 16, true),
 					flags: dv.getUint32(circOff + 32, true),
 					groupId: dv.getUint32(circOff + 36, true),
+					netId: dv.getUint32(circOff + 40, true),
+					layer: dv.getInt32(circOff + 44, true),
 				};
 				return 0;
 			},
@@ -138,6 +140,8 @@ async function main(): Promise<void> {
 			// 同网且非 forceBlock → skip 位
 			check('同网圆标记 skip', seen && (seen.flags & 0b1000) !== 0, `flags=${seen && seen.flags}`);
 			check('groupId 非无组', seen && seen.groupId !== 0xFFFFFFFF);
+			check('同网圆 netId=1', seen && seen.netId === 1, `netId=${seen && seen.netId}`);
+			check('无 layer 时 = -1', seen && seen.layer === -1, `layer=${seen && seen.layer}`);
 		}
 	}
 

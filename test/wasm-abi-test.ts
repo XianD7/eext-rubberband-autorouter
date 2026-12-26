@@ -23,8 +23,8 @@ const req: SolveRequest = {
 	src: [{ x: 1, y: 2, cost: 0 }, { x: 3, y: 4, cost: 10 }],
 	dst: [{ x: 5, y: 6, cost: 0 }],
 	circles: [
-		{ x: 100, y: 200, r: 30, bulge: 0, flags: 0, groupId: 0xFFFFFFFF },
-		{ x: 300, y: 400, r: 40, bulge: 1.5, flags: 0b0101, groupId: 7 },
+		{ x: 100, y: 200, r: 30, bulge: 0, flags: 0, groupId: 0xFFFFFFFF, netId: 0, layer: -1 },
+		{ x: 300, y: 400, r: 40, bulge: 1.5, flags: 0b0101, groupId: 7, netId: 3, layer: 2 },
 	],
 	reach: 800,
 	budgetMs: 3000,
@@ -58,6 +58,10 @@ check('circle[0].groupId = 无组', dv.getUint32(circOff + 36, true) === 0xFFFFF
 check('circle[1].bulge', dv.getFloat64(circOff + WASM_CIRCLE_STRIDE + 24, true) === 1.5);
 check('circle[1].flags', dv.getUint32(circOff + WASM_CIRCLE_STRIDE + 32, true) === 0b0101);
 check('circle[1].groupId', dv.getUint32(circOff + WASM_CIRCLE_STRIDE + 36, true) === 7);
+check('circle[0].netId = 0', dv.getUint32(circOff + 40, true) === 0);
+check('circle[0].layer = -1', dv.getInt32(circOff + 44, true) === -1);
+check('circle[1].netId', dv.getUint32(circOff + WASM_CIRCLE_STRIDE + 40, true) === 3);
+check('circle[1].layer', dv.getInt32(circOff + WASM_CIRCLE_STRIDE + 44, true) === 2);
 check('总长度', buf.byteLength === circOff + 2 * WASM_CIRCLE_STRIDE,
 	`got ${buf.byteLength} want ${circOff + 2 * WASM_CIRCLE_STRIDE}`);
 

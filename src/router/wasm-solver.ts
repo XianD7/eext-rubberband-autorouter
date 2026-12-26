@@ -62,6 +62,7 @@ const MIN_OUT_CAP = 4 * 1024 * 1024;
  */
 function toSolveCircles(obstacles: RBObstacle[], net: string): SolveCircle[] {
 	const groupIds = new Map<string, number>();
+	const netIds = new Map<string, number>();
 	const out: SolveCircle[] = [];
 	for (const o of obstacles) {
 		let groupId = CIRCLE_GROUP_NONE;
@@ -69,6 +70,12 @@ function toSolveCircles(obstacles: RBObstacle[], net: string): SolveCircle[] {
 			let id = groupIds.get(o.group);
 			if (id === undefined) { id = groupIds.size; groupIds.set(o.group, id); }
 			groupId = id;
+		}
+		let netId = 0;
+		if (o.net) {
+			let id = netIds.get(o.net);
+			if (id === undefined) { id = netIds.size + 1; netIds.set(o.net, id); }
+			netId = id;
 		}
 		let flags = 0;
 		if (o.blockerOnly) flags |= CIRCLE_FLAG_BLOCKER_ONLY;
@@ -80,6 +87,8 @@ function toSolveCircles(obstacles: RBObstacle[], net: string): SolveCircle[] {
 			bulge: o.bulge ?? 0,
 			flags,
 			groupId,
+			netId,
+			layer: o.layer ?? -1,
 		});
 	}
 	return out;
