@@ -53,18 +53,18 @@
 	/* ── 顶部 ── */
 	.hero {
 		display: flex; align-items: center; justify-content: space-between;
-		padding: 10px 18px 6px;
+		padding: 8px 12px 4px;
 	}
-	.brand { display: flex; align-items: center; gap: 10px; }
+	.brand { display: flex; align-items: center; gap: 8px; }
 	.logo {
-		width: 34px; height: 34px; border-radius: 11px;
+		width: 28px; height: 28px; border-radius: 9px;
 		display: grid; place-items: center;
 		background: linear-gradient(135deg, var(--accent), var(--accent2));
 		box-shadow: 0 8px 18px rgba(79, 124, 255, 0.3);
 		color: #fff;
 	}
-	h1 { margin: 0; font-size: 15px; font-weight: 700; letter-spacing: 0.2px; }
-	.hero p { margin: 2px 0 0; font-size: 11px; color: var(--muted); }
+	h1 { margin: 0; font-size: 14px; font-weight: 700; letter-spacing: 0.2px; }
+	.hero p { margin: 1px 0 0; font-size: 10.5px; color: var(--muted); }
 	.hero-meta { display: flex; align-items: center; gap: 8px; }
 	.version-chip {
 		font-size: 10.5px; font-weight: 700; color: var(--muted);
@@ -82,20 +82,17 @@
 		white-space: nowrap;
 	}
 
-	/* ── 主体：左右两栏 ── */
+	/* ── 主体：单栏纵向滚动（弹窗收窄到 528px，两栏放不下） ── */
 	main {
-		display: grid;
-		grid-template-columns: 1.02fr 0.98fr;
-		gap: 10px;
-		padding: 2px 16px 4px;
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+		padding: 2px 12px 4px;
 		min-height: 0;
-		overflow: hidden;
+		overflow-y: auto;
 	}
-	.col { display: flex; flex-direction: column; gap: 9px; min-height: 0; min-width: 0; }
-	/* 左栏可滚动：引擎卡片 + RRouter 专属行会把底部「执行选项」顶出视口（overflow:hidden 会直接裁掉） */
-	.col-left { overflow-y: auto; padding-right: 2px; }
-	.col-left::-webkit-scrollbar, .net-list::-webkit-scrollbar { width: 7px; }
-	.col-left::-webkit-scrollbar-thumb, .net-list::-webkit-scrollbar-thumb {
+	main::-webkit-scrollbar, .net-list::-webkit-scrollbar { width: 7px; }
+	main::-webkit-scrollbar-thumb, .net-list::-webkit-scrollbar-thumb {
 		background: var(--track); border-radius: 999px;
 	}
 
@@ -105,9 +102,32 @@
 		border-radius: var(--radius);
 		box-shadow: var(--shadow);
 		backdrop-filter: blur(14px);
-		padding: 8px 12px 9px;
+		padding: 7px 11px 8px;
 		min-width: 0;
+		flex: none;
 	}
+	/* 高级设置：默认折叠，减少一屏内的设置项数量 */
+	details.adv > summary {
+		list-style: none; cursor: pointer;
+		margin-bottom: 0; user-select: none;
+	}
+	details.adv > summary::-webkit-details-marker { display: none; }
+	details.adv > summary::after {
+		content: "▾"; margin-left: 6px; font-size: 10px;
+		color: var(--muted); transition: transform 0.15s ease;
+	}
+	details.adv[open] > summary { margin-bottom: 2px; }
+	details.adv[open] > summary::after { transform: rotate(180deg); }
+	.adv-hint {
+		font-size: 9.5px; font-weight: 500; letter-spacing: 0;
+		text-transform: none; color: var(--faint);
+	}
+	.gnd-check {
+		display: flex; align-items: center; gap: 4px; flex: none;
+		font-size: 10.5px; font-weight: 600; color: var(--muted);
+		cursor: pointer; white-space: nowrap;
+	}
+	.gnd-check input { cursor: pointer; }
 	.section-title {
 		display: flex; align-items: center; gap: 7px;
 		font-size: 11px; font-weight: 700; letter-spacing: 0.4px;
@@ -125,7 +145,7 @@
 	}
 	.engine-radio {
 		flex: 1; display: flex; align-items: center; justify-content: center; gap: 5px;
-		padding: 7px 4px; border: 1px solid var(--border); border-radius: 8px;
+		padding: 6px 4px; border: 1px solid var(--card-border); border-radius: 8px;
 		cursor: pointer; font-size: 11.5px; font-weight: 600; color: var(--muted);
 		transition: all 0.15s;
 	}
@@ -136,7 +156,7 @@
 	}
 	.engine-help {
 		width: 14px; height: 14px; border-radius: 50%;
-		border: 1px solid var(--border); color: var(--muted);
+		border: 1px solid var(--card-border); color: var(--muted);
 		font-size: 9px; font-weight: 700; display: inline-flex;
 		align-items: center; justify-content: center; cursor: help;
 		margin-left: auto;
@@ -194,11 +214,12 @@
 
 	select {
 		appearance: none;
+		max-width: 150px;
 		border: 1px solid rgba(79, 124, 255, 0.22);
 		background: var(--accent-soft);
 		color: var(--text);
 		font-size: 11.5px; font-weight: 650;
-		padding: 6px 26px 6px 10px; border-radius: 8px;
+		padding: 5px 24px 5px 9px; border-radius: 8px;
 		cursor: pointer; outline: none;
 		background-image: linear-gradient(45deg, transparent 50%, var(--accent) 50%), linear-gradient(135deg, var(--accent) 50%, transparent 50%);
 		background-position: calc(100% - 14px) 50%, calc(100% - 9px) 50%;
@@ -250,7 +271,7 @@
 	}
 
 	/* ── 网络列表 ── */
-	.card.nets { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+	.card.nets { flex: none; display: flex; flex-direction: column; min-height: 0; }
 	.tools { display: flex; align-items: center; gap: 6px; margin: 5px 0 6px; }
 	.search {
 		flex: 1; min-width: 0;
@@ -270,7 +291,7 @@
 	}
 	button.mini:hover { color: var(--text); background: var(--accent-soft); }
 	.net-list {
-		flex: 1; min-height: 0; overflow-y: auto;
+		max-height: 172px; overflow-y: auto;
 		border-top: 1px solid var(--card-border);
 		padding-top: 2px;
 	}
@@ -300,14 +321,14 @@
 
 	/* ── 底部 ── */
 	footer {
-		display: flex; align-items: center; gap: 9px;
-		padding: 8px 16px 10px;
+		display: flex; align-items: center; gap: 8px;
+		padding: 6px 12px 8px;
 		background: linear-gradient(to top, var(--bg) 55%, transparent);
 	}
 	.spacer { flex: 1; }
 	button {
-		font-family: inherit; font-size: 12.5px; font-weight: 650;
-		border-radius: 10px; padding: 8px 14px;
+		font-family: inherit; font-size: 12px; font-weight: 650;
+		border-radius: 9px; padding: 7px 12px;
 		cursor: pointer; border: 1px solid transparent;
 		transition: transform 0.12s ease, box-shadow 0.2s ease, opacity 0.2s ease;
 	}
@@ -318,11 +339,11 @@
 	}
 	button.ghost:hover { color: var(--text); background: var(--card); }
 	button.primary {
-		display: inline-flex; align-items: center; gap: 8px;
+		display: inline-flex; align-items: center; gap: 7px;
 		color: #fff; border: 0;
 		background: linear-gradient(135deg, var(--accent), var(--accent2));
 		box-shadow: 0 10px 22px rgba(79, 124, 255, 0.32);
-		padding: 9px 18px;
+		padding: 8px 16px;
 	}
 	button.primary:hover { box-shadow: 0 14px 28px rgba(79, 124, 255, 0.42); }
 	button.primary:disabled { opacity: 0.65; cursor: default; box-shadow: none; }
@@ -338,7 +359,7 @@
 
 	.error-bar {
 		display: none;
-		margin: 0 16px 4px;
+		margin: 0 12px 4px;
 		background: rgba(239, 68, 68, 0.12);
 		border: 1px solid rgba(239, 68, 68, 0.35);
 		color: #ef4444;
@@ -346,11 +367,6 @@
 		padding: 7px 10px; border-radius: 8px;
 	}
 	.error-bar.show { display: block; }
-	@media (max-width: 740px) {
-		main { grid-template-columns: 1fr; overflow-y: auto; }
-		.col-left { overflow: visible; }
-		.card.nets { min-height: 220px; }
-	}
 </style>
 </head>
 <body>
@@ -358,7 +374,7 @@
 	<header class="hero">
 		<div class="brand">
 			<div class="logo">
-				<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+				<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
 					<path d="M4 17c4 0 4-10 8-10s4 10 8 10"/>
 					<circle cx="4" cy="17" r="1.6" fill="currentColor"/>
 					<circle cx="20" cy="17" r="1.6" fill="currentColor"/>
@@ -366,208 +382,187 @@
 			</div>
 			<div>
 				<h1>橡皮筋自动布线</h1>
-				<p>拓扑拉紧 · 圆润扇出 · Worker 并行计算</p>
+				<p>选引擎、线宽与布线层，勾选要布的网络</p>
 			</div>
 		</div>
 		<div class="hero-meta">
 			<span class="version-chip" id="versionBadge">v__RB_VERSION__</span>
-			<span class="badge">参数设置</span>
 		</div>
 	</header>
 
 	<div class="error-bar" id="errorBar"></div>
 
 	<main>
-		<!-- 左栏：参数 -->
-		<div class="col col-left">
-			<section class="card">
-				<div class="section-title">
-					<span class="dot"></span>布线引擎
-					<span class="engine-help" id="engineHelp" title="">?</span>
+		<section class="card">
+			<div class="section-title">
+				<span class="dot"></span>布线引擎
+				<span class="engine-help" id="engineHelp" title="">?</span>
+			</div>
+
+			<div class="engine-radios">
+				<label class="engine-radio"><input type="radio" name="engine" value="rrouter" checked><span>RRouter</span></label>
+				<label class="engine-radio"><input type="radio" name="engine" value="jrouter"><span>JRouter</span></label>
+				<label class="engine-radio"><input type="radio" name="engine" value="hrouter"><span>HRouter</span></label>
+			</div>
+			<small class="engine-hint" id="engineHint">插件自带引擎：实时预览 + 形态优化；布通率低时换 JRouter / HRouter</small>
+		</section>
+
+		<section class="card">
+			<div class="section-title"><span class="dot"></span>走线与层</div>
+
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>走线宽度</span>
+					<small>同时影响障碍外扩半径，越宽越难穿插</small>
 				</div>
-
-				<div class="engine-radios">
-					<label class="engine-radio"><input type="radio" name="engine" value="rrouter" checked><span>RRouter</span></label>
-					<label class="engine-radio"><input type="radio" name="engine" value="jrouter"><span>JRouter</span></label>
-					<label class="engine-radio"><input type="radio" name="engine" value="hrouter"><span>HRouter</span></label>
+				<div class="control">
+					<input type="range" id="traceWidthMil" min="4" max="40" step="0.5">
+					<div class="num"><input type="number" id="traceWidthMilNum" min="4" max="40" step="0.5"><span>mil</span></div>
 				</div>
-				<small class="engine-hint" id="engineHint">插件自带橡皮筋引擎，支持实时预览与形态优化；布通率不理想时可切换 JRouter / HRouter（EDA 内置引擎）</small>
-			</section>
+			</div>
 
-			<section class="card">
-				<div class="section-title"><span class="dot"></span>走线</div>
+			<label class="layer-row">
+				<input type="checkbox" class="check" id="layerTop" checked disabled>
+				<span class="layer-name">顶层</span>
+				<span class="layer-chip" id="layerTopName">F.Cu</span>
+				<span class="layer-main">主布线层</span>
+			</label>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>走线宽度</span>
-						<small>同时影响障碍外扩半径，越宽越难穿插</small>
-					</div>
-					<div class="control">
-						<input type="range" id="traceWidthMil" min="4" max="40" step="0.5">
-						<div class="num"><input type="number" id="traceWidthMilNum" min="4" max="40" step="0.5"><span>mil</span></div>
-					</div>
+			<label class="layer-row">
+				<input type="checkbox" class="check" id="layerBottom" checked>
+				<span class="layer-name">底层</span>
+				<span class="layer-chip" id="layerBottomName">B.Cu</span>
+			</label>
+			<div class="hint" id="layerHint">双面板可用顶层 + 底层；关闭底层即单层布线。</div>
+		</section>
+
+		<section class="card nets">
+			<div class="section-title">
+				<span class="dot"></span>布线网络
+				<span class="spacer"></span>
+				<span class="count" id="netCount">读取中…</span>
+			</div>
+
+			<div class="tools">
+				<input class="search" id="netSearch" type="search" placeholder="搜索网络…" autocomplete="off">
+				<label class="gnd-check" title="默认不布地网络，保留其既有走线"><input type="checkbox" class="check" id="excludeGnd" checked><span>排除 GND</span></label>
+				<button class="mini" id="selectAll" type="button">全选</button>
+				<button class="mini" id="selectSignal" type="button">仅信号</button>
+				<button class="mini" id="selectNone" type="button">清空</button>
+			</div>
+
+			<div class="net-list" id="netList">
+				<div class="empty">正在读取 PCB 网络…</div>
+			</div>
+		</section>
+
+		<details class="card adv" id="advBox">
+			<summary class="section-title">
+				<span class="dot"></span>高级设置
+				<span class="adv-hint">间距 · 排序 · 重布 · 预算 · 预览</span>
+			</summary>
+
+			<div class="row">
+				<div class="label">
+					<span>额外安全间距</span>
+					<small>在 DRC 之上再加的余量；0 = 严格按 DRC</small>
 				</div>
-
-				<div class="row">
-					<div class="label">
-						<span>额外安全间距</span>
-						<small>在 DRC 之上再加的余量，0 = 严格按 DRC</small>
-					</div>
-					<div class="control">
-						<input type="range" id="extraClearanceMil" min="0" max="20" step="0.5">
-						<div class="num"><input type="number" id="extraClearanceMilNum" min="0" max="20" step="0.5"><span>mil</span></div>
-					</div>
+				<div class="control">
+					<input type="range" id="extraClearanceMil" min="0" max="20" step="0.5">
+					<div class="num"><input type="number" id="extraClearanceMilNum" min="0" max="20" step="0.5"><span>mil</span></div>
 				</div>
+			</div>
 
-				<div class="row">
-					<div class="label">
-						<span>出线额外余量</span>
-						<small>焊盘外再外扩的距离，0 = 贴着焊盘出线</small>
-					</div>
-					<div class="control">
-						<input type="range" id="escapeClearanceMil" min="0" max="40" step="1">
-						<div class="num"><input type="number" id="escapeClearanceMilNum" min="0" max="40" step="1"><span>mil</span></div>
-					</div>
+			<div class="row">
+				<div class="label">
+					<span>出线额外余量</span>
+					<small>焊盘外再外扩的距离；0 = 贴着焊盘出线</small>
 				</div>
-			</section>
-
-			<section class="card">
-				<div class="section-title"><span class="dot"></span>布线策略</div>
-
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>网络排序</span>
-						<small>自动 = 短连接 → 信号 → 电源 → 地（地最后）</small>
-					</div>
-					<div class="control">
-						<select id="netOrder">
-							<option value="auto" selected>自动规划（推荐）</option>
-							<option value="river">区域束状</option>
-							<option value="shortest">短线优先</option>
-							<option value="longest">长线优先</option>
-							<option value="max-x">从右向左</option>
-							<option value="reverse">反向扫描</option>
-						</select>
-					</div>
+				<div class="control">
+					<input type="range" id="escapeClearanceMil" min="0" max="40" step="1">
+					<div class="num"><input type="number" id="escapeClearanceMilNum" min="0" max="40" step="1"><span>mil</span></div>
 				</div>
+			</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>撕毁重布轮数</span>
-						<small>布不通时拆除挡路网络重试的轮数，越大越慢</small>
-					</div>
-					<div class="control">
-						<select id="ripupRounds">
-							<option value="0">关闭</option>
-							<option value="1">1 轮</option>
-							<option value="2">2 轮</option>
-							<option value="3" selected>3 轮</option>
-							<option value="4">4 轮</option>
-							<option value="5">5 轮</option>
-						</select>
-					</div>
+			<div class="row">
+				<div class="label">
+					<span>时间预算</span>
+					<small>总时长上限；到期停止剩余网络，已布保留</small>
 				</div>
-
-				<div class="row">
-					<div class="label">
-						<span>时间预算</span>
-						<small>全部网络与优化阶段共用的总时长（不含 PCB 读写）；到期后停止剩余网络，已布走线保留</small>
-					</div>
-					<div class="control">
-						<select id="budgetSec">
-							<option value="600">10 分钟</option>
-							<option value="1200">20 分钟</option>
-							<option value="1800" selected>30 分钟</option>
-							<option value="3600">60 分钟</option>
-						</select>
-					</div>
+				<div class="control">
+					<select id="budgetSec">
+						<option value="600">10 分钟</option>
+						<option value="1200">20 分钟</option>
+						<option value="1800" selected>30 分钟</option>
+						<option value="3600">60 分钟</option>
+					</select>
 				</div>
-			</section>
+			</div>
 
-			<section class="card">
-				<div class="section-title"><span class="dot"></span>执行选项</div>
-
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>实时预览</span>
-						<small>每网完成即刷新；关闭则最后写入（更快）</small>
-					</div>
-					<div class="control">
-						<label class="switch"><input type="checkbox" id="livePreview" checked><span></span></label>
-					</div>
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>网络排序</span>
+					<small>自动 = 短连接 → 信号 → 电源 → 地</small>
 				</div>
-
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>最后凸包优化</span>
-						<small>全部布通后做端帽/圆角/拉紧</small>
-					</div>
-					<div class="control">
-						<label class="switch"><input type="checkbox" id="finalOptimize" checked><span></span></label>
-					</div>
+				<div class="control">
+					<select id="netOrder">
+						<option value="auto" selected>自动规划（推荐）</option>
+						<option value="river">区域束状</option>
+						<option value="shortest">短线优先</option>
+						<option value="longest">长线优先</option>
+						<option value="max-x">从右向左</option>
+						<option value="reverse">反向扫描</option>
+					</select>
 				</div>
+			</div>
 
-				<div class="row rrouter-only">
-					<div class="label">
-						<span>过孔换层兜底</span>
-						<small>同层不通时打孔换层（关闭底层后失效）</small>
-					</div>
-					<div class="control">
-						<label class="switch"><input type="checkbox" id="viaFallback" checked><span></span></label>
-					</div>
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>撕毁重布轮数</span>
+					<small>布不通时拆掉挡路网络重试的轮数</small>
 				</div>
-
-				<div class="row">
-					<div class="label">
-						<span>排除 GND 网络</span>
-						<small>默认开启：不布地网络，保留其既有走线</small>
-					</div>
-					<div class="control">
-						<label class="switch"><input type="checkbox" id="excludeGnd" checked><span></span></label>
-					</div>
+				<div class="control">
+					<select id="ripupRounds">
+						<option value="0">关闭</option>
+						<option value="1">1 轮</option>
+						<option value="2">2 轮</option>
+						<option value="3" selected>3 轮</option>
+						<option value="4">4 轮</option>
+						<option value="5">5 轮</option>
+					</select>
 				</div>
-			</section>
-		</div>
+			</div>
 
-		<!-- 右栏：板级设置 -->
-		<div class="col">
-			<section class="card">
-				<div class="section-title"><span class="dot"></span>布线层</div>
-
-				<label class="layer-row">
-					<input type="checkbox" class="check" id="layerTop" checked disabled>
-					<span class="layer-name">顶层</span>
-					<span class="layer-chip" id="layerTopName">F.Cu</span>
-					<span class="layer-main">主布线层</span>
-				</label>
-
-				<label class="layer-row">
-					<input type="checkbox" class="check" id="layerBottom" checked>
-					<span class="layer-name">底层</span>
-					<span class="layer-chip" id="layerBottomName">B.Cu</span>
-				</label>
-				<div class="hint" id="layerHint">双面板可同时使用顶层与底层；关闭底层即单层布线。</div>
-			</section>
-
-			<section class="card nets">
-				<div class="section-title">
-					<span class="dot"></span>布线网络
-					<span class="spacer"></span>
-					<span class="count" id="netCount">读取中…</span>
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>实时预览</span>
+					<small>每网完成即写入画布；关闭则最后一次性写入</small>
 				</div>
-
-				<div class="tools">
-					<input class="search" id="netSearch" type="search" placeholder="搜索网络名…" autocomplete="off">
-					<button class="mini" id="selectAll" type="button">全选</button>
-					<button class="mini" id="selectSignal" type="button">仅信号</button>
-					<button class="mini" id="selectNone" type="button">清空</button>
+				<div class="control">
+					<label class="switch"><input type="checkbox" id="livePreview" checked><span></span></label>
 				</div>
+			</div>
 
-				<div class="net-list" id="netList">
-					<div class="empty">正在读取 PCB 网络…</div>
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>最后凸包优化</span>
+					<small>全部布通后做端帽 / 圆角 / 拉紧</small>
 				</div>
-			</section>
-		</div>
+				<div class="control">
+					<label class="switch"><input type="checkbox" id="finalOptimize" checked><span></span></label>
+				</div>
+			</div>
+
+			<div class="row rrouter-only">
+				<div class="label">
+					<span>过孔换层兜底</span>
+					<small>同层不通时打孔换层（关闭底层后失效）</small>
+				</div>
+				<div class="control">
+					<label class="switch"><input type="checkbox" id="viaFallback" checked><span></span></label>
+				</div>
+			</div>
+		</details>
 	</main>
 
 	<footer>
@@ -644,7 +639,7 @@
 				$('layerBottom').disabled = !bottomUsable;
 				$('layerBottom').checked = bottomUsable;
 				$('layerHint').textContent = bottomUsable
-					? '双面板可同时使用顶层与底层；关闭底层即单层布线。'
+					? '双面板可用顶层 + 底层；关闭底层即单层布线。'
 					: '单面板：仅顶层可布线，底层不可用。';
 				if (!bottomUsable) $('layerBottom').checked = false;
 			}
@@ -838,16 +833,16 @@
 		// ── 引擎选择 ──────────────────────────────
 		var ENGINE_META = {
 			rrouter: {
-				hint: '插件自带橡皮筋引擎，支持实时预览与形态优化；布通率不理想时可切换 JRouter / HRouter（EDA 内置引擎）',
-				title: 'RRouter：插件自带的橡皮筋引擎（持续迭代中）。逐网拓扑布线 + 拥挤协商 + 实时圆润。对常规板布通质量最好；密排连接器板若布通率低，建议切换 JRouter / HRouter。'
+				hint: '插件自带引擎：实时预览 + 形态优化；布通率低时换 JRouter / HRouter',
+				title: 'RRouter：插件自带的橡皮筋引擎（逐网拓扑布线 + 拥挤协商 + 实时圆润）。常规板布通质量最好；密排连接器板布通率低时建议换 JRouter / HRouter。'
 			},
 			jrouter: {
-				hint: 'EDA 内置引擎 J：布通率优先，密压板表现更强；完成后自动做拉紧/圆润优化',
-				title: 'JRouter：EDA 内置自动布线引擎（布通率优先）。密排连接器板表现显著更强；完成后插件会对结果做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用于内置引擎。'
+				hint: 'EDA 内置引擎：布通率优先，完成后自动拉紧 / 圆润',
+				title: 'JRouter：EDA 内置自动布线引擎（布通率优先），密排连接器板更强；完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。'
 			},
 			hrouter: {
-				hint: 'EDA 内置引擎 H：速度优先策略；完成后自动做拉紧/圆润优化',
-				title: 'HRouter：EDA 内置自动布线引擎（速度优先，FASTER）。完成后插件会对结果做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用于内置引擎。'
+				hint: 'EDA 内置引擎：速度优先，完成后自动拉紧 / 圆润',
+				title: 'HRouter：EDA 内置自动布线引擎（速度优先），完成后插件做橡皮筋拉紧与圆润优化。部分 RRouter 选项不适用。'
 			}
 		};
 		function setEngineUi(engine) {

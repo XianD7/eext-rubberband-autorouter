@@ -62,7 +62,7 @@ export class AutoRouterFacade {
 			void this.bridge.open(
 				PARAMS_ID,
 				'/iframe/params.html',
-				880,
+				528, // 原 880：收窄 40%，避免遮挡画布（单栏纵向滚动）
 				680,
 				'橡皮筋自动布线 · 参数',
 				{
@@ -197,7 +197,7 @@ export class AutoRouterFacade {
 			await this.bridge.open(
 				PROGRESS_ID,
 				'/iframe/progress.html',
-				620,
+				372, // 原 620：收窄 40%，stats 改 3×2 网格
 				560,
 				'橡皮筋自动布线 · 进度',
 				{

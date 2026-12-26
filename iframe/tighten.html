@@ -41,11 +41,11 @@
 		background: var(--bg);
 		overflow: hidden;
 	}
-	.app { height: 100%; display: flex; flex-direction: column; gap: 7px; padding: 10px 12px; }
+	.app { height: 100%; display: flex; flex-direction: column; gap: 5px; padding: 8px 9px; }
 
-	.top { display: flex; align-items: center; gap: 8px; }
+	.top { display: flex; align-items: center; gap: 6px; }
 	.pulse {
-		width: 10px; height: 10px; border-radius: 50%; flex: none;
+		width: 8px; height: 8px; border-radius: 50%; flex: none;
 		background: var(--accent);
 		animation: pulse 1.6s ease-out infinite;
 	}
@@ -56,21 +56,21 @@
 		70% { box-shadow: 0 0 0 8px rgba(79, 124, 255, 0); }
 		100% { box-shadow: 0 0 0 0 rgba(79, 124, 255, 0); }
 	}
-	h1 { margin: 0; font-size: 13.5px; font-weight: 700; flex: 1; }
-	.timer { font-size: 11.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; }
+	h1 { margin: 0; font-size: 12.5px; font-weight: 700; flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	.timer { font-size: 10.5px; font-weight: 700; color: var(--muted); font-variant-numeric: tabular-nums; flex: none; }
 
 	.progress-card {
 		background: var(--card); border: 1px solid var(--card-border);
-		border-radius: 10px; box-shadow: var(--shadow); padding: 9px 11px;
+		border-radius: 9px; box-shadow: var(--shadow); padding: 7px 9px;
 	}
-	.head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
+	.head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 4px; }
 	.percent {
-		font-size: 19px; font-weight: 800; letter-spacing: -0.4px;
+		font-size: 17px; font-weight: 800; letter-spacing: -0.4px;
 		background: linear-gradient(135deg, var(--accent), var(--accent2));
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		font-variant-numeric: tabular-nums;
 	}
-	.stage { font-size: 11px; font-weight: 600; color: var(--muted); }
+	.stage { font-size: 10px; font-weight: 600; color: var(--muted); }
 	.bar { height: 6px; border-radius: 999px; background: var(--track); overflow: hidden; }
 	.fill {
 		height: 100%; width: 0%; border-radius: 999px;
@@ -78,16 +78,17 @@
 		transition: width 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 	.msg {
-		margin: 6px 0 0; font-size: 11px; color: var(--muted);
-		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+		margin: 4px 0 0; font-size: 10.5px; color: var(--muted); line-height: 1.35;
+		white-space: normal; word-break: break-word;
+		max-height: 4.05em; overflow: hidden;
 	}
-	.stats { display: flex; gap: 14px; font-size: 11px; color: var(--muted); padding: 0 2px; }
+	.stats { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 10px; color: var(--muted); padding: 0 1px; }
 	.stats b { color: var(--text); font-variant-numeric: tabular-nums; }
-	.foot { display: flex; align-items: center; gap: 8px; }
-	.foot .hint { flex: 1; font-size: 10.5px; color: var(--faint); }
+	.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: auto; }
+	.foot .hint { flex: 1 1 100%; font-size: 9.5px; line-height: 1.3; color: var(--faint); }
 	button {
-		font: inherit; font-size: 11.5px; font-weight: 650;
-		padding: 6px 14px; border-radius: 8px; cursor: pointer;
+		font: inherit; font-size: 11px; font-weight: 650; width: 100%;
+		padding: 5px 10px; border-radius: 7px; cursor: pointer;
 		border: 1px solid var(--card-border); background: var(--card); color: var(--text);
 	}
 	button:hover { filter: brightness(0.97); }
@@ -121,7 +122,7 @@
 	</div>
 
 	<div class="foot">
-		<div class="hint" id="hint">关闭窗口将停止拉紧（已写入部分保留）</div>
+		<div class="hint" id="hint">关闭窗口即停止，已写入部分保留</div>
 		<button class="primary" id="closeBtn">停止</button>
 	</div>
 </div>
@@ -181,7 +182,7 @@
 					els.stage.textContent = '已中止';
 					els.msg.textContent = String(data.message || '拉紧因回写失败已中止');
 					els.msg.title = els.msg.textContent;
-					els.hint.textContent = '已写入的保留，失败段已尝试恢复原走线（详见上方文案）；可以关闭窗口';
+					els.hint.textContent = '已写入的保留，失败段已恢复原走线；可以关闭窗口';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -193,7 +194,7 @@
 					els.stage.textContent = data.issues ? '已停止（有差异）' : '已停止';
 					els.msg.textContent = String(data.message || '拉紧已停止，已写入的保留');
 					els.msg.title = els.msg.textContent;
-					els.hint.textContent = data.issues ? '已写入的保留；请按提示坐标检查走线；可以关闭窗口' : '已写入的保留；可以关闭窗口';
+					els.hint.textContent = data.issues ? '已写入的保留；请按坐标检查走线；可关闭窗口' : '已写入的保留；可关闭窗口';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
