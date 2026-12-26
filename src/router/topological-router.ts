@@ -30,6 +30,7 @@ import { createPlanningWorker, isWorkerSupported } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
 import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './solver-config';
 import { setPathSolver } from './path-solver';
+import { instantiateWasmSolver } from './wasm-solver';
 import {
 	RouterUiOptions, RouteStats, RouteSummary, BoardInspection,
 } from '../types/router-params';
@@ -567,6 +568,7 @@ export class TopologicalRouter {
 				await ws.done;
 			} else {
 				// 主线程回退（无 Worker 环境）：与 Worker 共用同一个任务函数，并传入新引擎以获得同样的可选重解阶段
+				await this.initWasmOnMainThread();
 				await runTightenJob(jobMsg, handle, () => this.shouldCancel || wb.halted, new PlanningEngine());
 				await queue.idle();
 			}
@@ -1469,6 +1471,7 @@ export class TopologicalRouter {
 				result = await this.planInWorker(worker, input);
 			} else {
 				this.onLog?.('当前环境不支持 Web Worker，回退到主线程计算', 'warn');
+				await this.initWasmOnMainThread();
 				result = await this.planOnMainThread(input);
 			}
 
@@ -1635,6 +1638,48 @@ export class TopologicalRouter {
 			this.finalizing = false;
 			this.stopLiveTimer();
 			this.isRouting = false;
+		}
+	}
+
+	/**
+	 * 无 Worker 环境（Worker 创建失败/不支持）时的主线程回退：同样遵守
+	 * RROUTER_SOLVER / WASM_FALLBACK_TO_TS，不能因为没 Worker 就静默改用 TS。
+	 * 注意主线程同步调用 WASM 会阻塞界面，这条路径只应作为兜底 —— Worker 可用时
+	 * 必须走 Worker（见 worker-source.ts 的 globalThis 取值说明）。
+	 */
+	private async initWasmOnMainThread(): Promise<void> {
+		if (RROUTER_SOLVER !== 'wasm') {
+			setPathSolver(null, { allowFallback: true });
+			if (!wasmTsLogged) {
+				wasmTsLogged = true;
+				console.log('[RRouter] [WASM] 主线程：编译期开关 RROUTER_SOLVER=ts —— 使用内置 TS 求解器');
+			}
+			return;
+		}
+		// 先按策略禁止回退：后面加载失败时不会残留默认 allowFallback=true
+		setPathSolver(null, { allowFallback: WASM_FALLBACK_TO_TS });
+		const tail = WASM_FALLBACK_TO_TS ? '回退 TS 求解器' : '禁止回退 → 本次布线将判无解';
+		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
+		if (!bytes) {
+			console.warn('[RRouter] [WASM] 主线程：读不到 dist/rb-solver.wasm，' + tail);
+			this.onLog?.(`[WASM] 求解内核：读不到 dist/rb-solver.wasm，${tail}`, 'warn');
+			showWarning(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`);
+			return;
+		}
+		try {
+			const solver = await instantiateWasmSolver(bytes);
+			if (!solver) {
+				console.warn('[RRouter] [WASM] 主线程：WASM 求解内核加载失败 —— 模块握手未通过，' + tail);
+				this.onLog?.(`[WASM] 求解内核：加载失败（模块握手未通过）${WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解'}`, 'warn');
+				showWarning(`WASM 求解内核加载失败${WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解'}`);
+				return;
+			}
+			setPathSolver(async (req) => solver.solve(req), { allowFallback: WASM_FALLBACK_TO_TS });
+			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${bytes.byteLength} bytes）已实例化，WASM 求解内核已启用（无 Worker 回退路径）✅`);
+			this.onLog?.('[WASM] 求解内核：已加载启用（主线程回退路径，求解由 WASM 执行）', 'info');
+		} catch (err) {
+			console.warn('[RRouter] [WASM] 主线程：WASM 求解内核初始化异常，' + tail, err);
+			this.onLog?.(`[WASM] 求解内核：加载失败（${err instanceof Error ? err.message : String(err)}）${WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解'}`, 'warn');
 		}
 	}
 

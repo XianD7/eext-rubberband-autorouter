@@ -562,6 +562,8 @@ function yieldToHost(): Promise<void> {
 const SOLVE_BUDGET_MS = 3000;
 /** 协作让出的最小间隔（毫秒） */
 const YIELD_INTERVAL_MS = 16;
+/** 外部求解器（WASM）路径上次协作让出的时刻（见 solveMulti 的让出说明） */
+let lastExtYield = 0;
 
 /** 单端点寻路（兼容旧接口）：src→dst 最短路径 */
 export async function routeConnection(
@@ -1139,6 +1141,7 @@ async function solveMulti(
 			}
 		} else {
 			try {
+				if (cancelled()) return { ok: false, prims: [] };
 				const ext = await solver({
 					srcCands,
 					dstCands,
@@ -1148,6 +1151,15 @@ async function solveMulti(
 					budgetMs: Math.max(0, deadline - Date.now()),
 					allowInnerTangent: !!(globalThis as any).__RB_VR_INNER__,
 				});
+				// 外部求解是同步 WASM 调用，单次内部不让出；返回后按 TS 实现同样的
+				// 16ms 节流协作让出 —— 否则连续求解会把事件循环饿死（Worker 收不到
+				// cancel 消息，停止按钮长时间无响应；主线程回退路径更会冻结界面）。
+				const nowExt = Date.now();
+				if (nowExt - lastExtYield >= YIELD_INTERVAL_MS) {
+					lastExtYield = nowExt;
+					await yieldToHost();
+					if (cancelled()) return { ok: false, prims: [] };
+				}
 				if (ext && ext.ok && ext.prims.length) return ext;
 			} catch (err) {
 				console.warn('[RRouter] [WASM] 外部求解器失败，回退 TS 实现:', err);

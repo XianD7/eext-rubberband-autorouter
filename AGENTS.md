@@ -133,6 +133,11 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 - Toast 的 warning 枚举值是 `'warn'`，**不是 `'warning'`**（传错背景色会退化）。
 - EDA 弧的角度约定与数学正方向一致。
 - 沙箱内无 `window` / `document`；后台 `setTimeout` 节流约 15 ms，需按墙钟补齐。
+- **扩展主线程沙箱会遮蔽裸全局标识符**（`URL` / `Blob` / `Worker` 写成裸标识符是 `undefined`，
+  但 `globalThis.URL` 等存在）。2026-12-27 实测：`new Worker(URL.createObjectURL(new Blob(...)))`
+  在 `isWorkerSupported()`（走 `globalThis` 判断）通过后仍抛 `Cannot read properties of undefined
+  (reading 'createObjectURL')`，被 catch 静默回退主线程；WASM 同步求解在主线程跑 → 编辑器卡死、
+  devtools 白屏。创建 Worker 必须经 `globalThis` 取构造器（见 `worker-source.ts`）。
 - 焊盘 `layerId = 12` 是多层（通孔）：可在顶/底层连接，**不能在 12 层走线**。
 - **`npx tsc --noEmit` 当前有 5 个基线错误**（`src/utils/toast.ts` 4 个：传裸字符串
   而非 `ESYS_ToastMessageType`；`src/router/planning-engine.ts` 1 个：可选数组）。

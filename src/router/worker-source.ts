@@ -22,18 +22,24 @@ export function isWorkerSupported(): boolean {
  */
 export function createPlanningWorker(): Worker | null {
 	if (!isWorkerSupported()) return null;
+	// 统一经 globalThis 取构造器：EDA 扩展主线程沙箱会遮蔽裸全局标识符
+	// （2026-12-27 实测：isWorkerSupported 用 globalThis 判断通过，随后裸
+	// `URL.createObjectURL` 抛 TypeError: Cannot read properties of undefined
+	// (reading 'createObjectURL')，被 catch 后静默回退主线程同步计算 ——
+	// WASM 同步求解卡死编辑器、devtools 白屏的直接原因）。不要写裸 URL/Blob/Worker。
+	const g = globalThis as any;
 	let url: string | null = null;
 	try {
-		url = URL.createObjectURL(new Blob([PLANNING_WORKER_SOURCE], { type: 'text/javascript' }));
-		const worker = new Worker(url);
+		url = g.URL.createObjectURL(new g.Blob([PLANNING_WORKER_SOURCE], { type: 'text/javascript' }));
+		const worker: Worker = new g.Worker(url);
 		// Worker 已开始加载，延迟释放 Blob URL
 		setTimeout(() => {
-			try { if (url) URL.revokeObjectURL(url); } catch { /* ignore */ }
+			try { if (url) g.URL.revokeObjectURL(url); } catch { /* ignore */ }
 		}, 10000);
 		return worker;
 	} catch (err) {
 		if (url) {
-			try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+			try { g.URL.revokeObjectURL(url); } catch { /* ignore */ }
 		}
 		console.warn('[RRouter] Worker 创建失败，回退主线程计算:', err);
 		return null;
