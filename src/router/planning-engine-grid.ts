@@ -31,6 +31,7 @@ import type { PlanningEngine } from './planning-engine';
 declare module './planning-engine' {
 	interface PlanningEngine {
 		gridCellFor(a: { x: number; y: number }, b: { x: number; y: number }): number;
+		gridWorldSig(netName: string): string;
 		directLineClear(a: { x: number; y: number }, b: { x: number; y: number }, layer: number, netName: string): boolean;
 		gridFallbackEdge(src: EnginePad, dst: EnginePad, netName: string): Promise<{ prims: RenderedPrim[]; vias: PlannedVia[] } | null>;
 		snapshotNets(names: string[]): Map<string, { prims: RenderedPrim[]; vias: PlannedVia[]; doneEdges: Set<string> }>;
@@ -63,6 +64,9 @@ const methods = {
 	gridCellFor(this: PlanningEngine, a: { x: number; y: number }, b: { x: number; y: number }): number {
 		const env = Number((globalThis as any).__RB_GRID_CELL__);
 		if (Number.isFinite(env) && env > 0) return env;
+		const ck = `${a.x},${a.y}|${b.x},${b.y}`;
+		const cached = this.gridCellCache.get(ck);
+		if (cached !== undefined) return cached;
 		const span = Math.hypot(b.x - a.x, b.y - a.y);
 		const margin = span * 0.6 + 150;
 		const w = Math.abs(b.x - a.x) + 2 * margin;
@@ -84,7 +88,39 @@ const methods = {
 			}
 		}
 		const byDensity = Number.isFinite(gap) ? Math.max(4, Math.min(12, gap)) : 4;
-		return Math.max(4, Math.min(16, Math.max(byArea, byDensity)));
+		const cell = Math.max(4, Math.min(16, Math.max(byArea, byDensity)));
+		this.gridCellCache.set(ck, cell);
+		return cell;
+	},
+
+	/** 动态障碍世界的双 32 位指纹（网格失败缓存用；量化到 0.01mil 与打包口径一致） */
+	gridWorldSig(this: PlanningEngine, netName: string): string {
+		const cached = this.gridSigCache;
+		if (cached && cached.arr === this.dynamicObstacles && cached.len === this.dynamicObstacles.length && cached.net === netName) {
+			return cached.sig;
+		}
+		let a = 0x811c9dc5 >>> 0, b = 0x9e3779b9 >>> 0;
+		const mix = (n: number): void => {
+			const v = Math.round(n * 100) | 0;
+			a = Math.imul(a ^ v, 0x01000193) >>> 0;
+			b = Math.imul(b ^ (v + 0x9e3779b9), 0x85ebca6b) >>> 0;
+		};
+		const mixStr = (s?: string): void => {
+			if (!s) { mix(0); return; }
+			for (let i = 0; i < s.length; i++) mix(s.charCodeAt(i));
+		};
+		mixStr(netName);
+		mix(this.dynamicObstacles.length);
+		for (const o of this.dynamicObstacles) {
+			mix(o.x); mix(o.y); mix(o.r); mix(o.layer ?? -1);
+			mix(o.kind === 'capsule' ? 1 : 0);
+			if (o.kind === 'capsule') { mix(o.x1 ?? o.x); mix(o.y1 ?? o.y); mix(o.x2 ?? o.x); mix(o.y2 ?? o.y); }
+			mix((o.soft ? 1 : 0) | (o.blockerOnly ? 2 : 0) | (o.forceBlock ? 4 : 0) | (o.noPrune ? 8 : 0));
+			mixStr(o.net);
+		}
+		const sig = `${a.toString(16)}-${b.toString(16)}`;
+		this.gridSigCache = { arr: this.dynamicObstacles, len: this.dynamicObstacles.length, net: netName, sig };
+		return sig;
 	},
 
 	/**
@@ -134,6 +170,11 @@ const methods = {
 		// 在 grid-router（不传即旧行为），留待真需要时再启用。
 		const t0 = Date.now();
 		const gridCell = this.gridCellFor({ x: src.x, y: src.y }, { x: dst.x, y: dst.y });
+		const failKey = `${netName}|${src.id}|${dst.id}|${gridCell}|${this.gridWorldSig(netName)}`;
+		if (this.gridFailCache.has(failKey)) {
+			if ((globalThis as any).__RB_GRID_DEBUG__) this.log(`[grid-debug] ${netName} ${src.id}→${dst.id} 命中确定性失败缓存，跳过网格求解`, 'info');
+			return null;
+		}
 		const res = await gridRoute({
 			src: { x: src.x, y: src.y },
 			dst: { x: dst.x, y: dst.y },
@@ -155,6 +196,11 @@ const methods = {
 		});
 		this.gridBudgetMs -= Date.now() - t0;
 		if (!res.ok || !res.prims.length) {
+			// 只缓存确定性几何失败；WASM 未就绪 / 已取消不缓存（之后可能可解）
+			if (!this.checkCancelled() && res.debug !== 'wasm-grid-unavailable') {
+				if (this.gridFailCache.size > 512) this.gridFailCache.clear();
+				this.gridFailCache.set(failKey, true);
+			}
 			if ((globalThis as any).__RB_GRID_DEBUG__) {
 				this.log(`[grid-debug] ${netName} ${src.id}(L${src.layer}→[${this.padLayers(src)}]) → ${dst.id}(L${dst.layer}→[${this.padLayers(dst)}]) 失败 ok=${res.ok} prims=${res.prims.length} cell=${res.cell} ${res.debug ?? ''}`, 'warn');
 			}

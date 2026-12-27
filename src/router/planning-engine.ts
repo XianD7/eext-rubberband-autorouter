@@ -20,7 +20,7 @@ import { getNgridWasm } from './wasm-ngrid';
 import { traceWidthForNet, viaSizeForNet, maxTraceWidth } from './drc-rules';
 import type {
 	PlanOptions, EnginePad, RenderedPrim, PlannedVia, PadShape, PlanningInput,
-	NetPadProgress, PlanningCallbacks, PlannedNetResult, PlanningResult,
+	NetPadProgress, PlanningCallbacks, PlannedNetResult, PlanningResult, GeoPadInput,
 } from './planning-core';
 export { vrStats, vrStatsReset } from './visibility-router';
 export * from './planning-core';
@@ -70,6 +70,19 @@ export class PlanningEngine {
 	padExtentCache = new Map<number, number>();
 	/** 焊盘违规计数的空间网格（键 = 排除网络名；cell=256，避免每采样点扫全部焊盘） */
 	padViolationGrid = new Map<string, Map<string, EnginePad[]>>();
+	/**
+	 * countPadViolations 的 WASM 输入缓存：每次调用都把「其它网全部焊盘」转成
+	 * GeoPadInput（padDistInfo + geoPadShapeFields + geoPadInput）是纯重复劳动
+	 *（剖面 countPadViolations inclusive 2.5~3s）。按焊盘对象记忆化 + 按排除网
+	 * 缓存过滤后的数组；allPads / padShapes 引用或长度变化即整体失效。
+	 */
+	padGeoMemo: {
+		pads: EnginePad[];
+		len: number;
+		shapes: Record<string, PadShape>;
+		byPad: WeakMap<EnginePad, { gi: GeoPadInput; reach: number }>;
+		byNet: Map<string, Array<{ gi: GeoPadInput; x: number; y: number; reach: number }>>;
+	} | null = null;
 	/** 并排焊盘行信息（键 = 焊盘 id）：排向单位向量 + 中位间距 + 排内深度（0 端点 → 1 中心） */
 	rowInfo = new Map<string, { dx: number; dy: number; gap: number; depth: number }>();
 	/** 全盘焊盘空间网格（加速过孔落点的近邻净距查询） */
@@ -98,7 +111,9 @@ export class PlanningEngine {
 	 * 重解（网格 10~300ms + 可视图 ~100ms/次）。命中后先按当前世界复验净距，
 	 * 仍合法就直接复用，省掉整次求解。
 	 */
-	edgeSoloCache = new Map<string, RenderedPrim[]>();
+	edgeSoloCache = new Map<string, { prims: RenderedPrim[]; padBad: number | null }>();
+	/** 障碍几何去重键记忆化（对象字段创建后不变；WeakMap 随对象回收） */
+	obstacleKeyMemo = new WeakMap<RBObstacle, string>();
 	edgeCacheStats = { hit: 0, stale: 0 };
 	/** 已布网络顺序 */
 	routedOrder: string[] = [];
@@ -119,6 +134,17 @@ export class PlanningEngine {
 	/** 网格兜底的总时间预算（毫秒）：占整轮预算的一小部分，防止兜底吃掉主线时间 */
 	/** 网格 A* 兜底的剩余 ms 预算池（链内兜底与抢救阶段共享） */
 	gridBudgetMs = 0;
+	/**
+	 * 网格兜底的两级纯加速缓存（均不改变判定，plan()/postProcess 开头清空）：
+	 *  - gridCellCache：同一对焊盘坐标 → gridCellFor 结果（内含 O(近邻焊盘²) 计算）
+	 *  - gridFailCache：同一网/起终点/当前动态障碍世界签名 → 已判定无解
+	 *    （WASM rb_gr_solve 不读墙钟、不回调取消，输入相同结果必相同；撕毁重布
+	 *    反复对同一对焊盘做网格兜底时直接跳过重复求解）
+	 */
+	gridCellCache = new Map<string, number>();
+	gridFailCache = new Map<string, true>();
+	/** gridWorldSig 记忆化：动态障碍数组引用/长度/网名不变时复用指纹 */
+	gridSigCache: { arr: RBObstacle[]; len: number; net: string; sig: string } | null = null;
 	/** 本轮网格兜底预算总额（网格抢救阶段按比例保底用） */
 	gridBudgetTotal = 0;
 	/** 过孔候选搜索宽度：首次尝试 8（快），重试 12（准）——宽搜索单网更慢，

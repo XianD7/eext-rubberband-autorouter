@@ -385,6 +385,8 @@ const methods = {
 			if (!this.routedOrder.includes(name)) continue;
 			const net = networks.find(n => n.name === name);
 			if (!net) continue;
+			// 单焊盘网无 MST 边：拆开重布必然 0 长度且被采纳门槛拒绝，纯浪费
+			if (net.pads.length < 2) continue;
 
 			this.progress(
 				this.routedPct(networks),
@@ -472,6 +474,9 @@ const methods = {
 				[...byNetPads.values()].map(ps => ({ net: { name: ps[0].net, pads: ps }, tier: 1 })));
 		}
 		this.netRendered.clear();
+		this.edgeSoloCache.clear();
+		this.gridCellCache.clear();
+		this.gridFailCache.clear();
 		// 世界 = 全画布静态铜（其它网焊盘/走线/铺铜/板框，调用方收集）+ 导入铜皮。
 		// 缺静态世界时重解路径会合法地压上排除网/邻网铜皮（case9 实测 SMD Pad
 		// to Track 39 处的真凶）。

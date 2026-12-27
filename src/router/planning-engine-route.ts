@@ -119,8 +119,15 @@ const methods = {
 			if (!crossLayerSmd) {
 				const hit = this.edgeSoloCache.get(cacheKey);
 				if (hit) {
-					if (this.countPadViolations(hit, net.name) === 0 && this.primsClearOfDynamic(hit, net.name)) {
-						rendered = hit.map(p => ({ ...p }));
+					// 焊盘净距只取决于本边几何 + 静态焊盘（与动态走线世界无关）：
+					// 缓存首次校验结果，避免 1000+ 次缓存命中反复跑 WASM 焊盘扫描
+					let padBad = hit.padBad;
+					if (padBad === null) {
+						padBad = this.countPadViolations(hit.prims, net.name);
+						hit.padBad = padBad;
+					}
+					if (padBad === 0 && this.primsClearOfDynamic(hit.prims, net.name)) {
+						rendered = hit.prims.map(p => ({ ...p }));
 						this.edgeCacheStats.hit++;
 					} else {
 						this.edgeCacheStats.stale++;
@@ -299,7 +306,7 @@ const methods = {
 
 			// 入缓存（只存无过孔方案）：后续撕毁轮重解同一对焊盘时可直接复用
 			if (!edgeVias.length && rendered.length <= 64) {
-				this.edgeSoloCache.set(cacheKey, rendered.map(p => ({ ...p })));
+				this.edgeSoloCache.set(cacheKey, { prims: rendered.map(p => ({ ...p })), padBad: null });
 			}
 
 			attemptRendered.push(...rendered);

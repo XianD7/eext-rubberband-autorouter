@@ -603,19 +603,74 @@ const methods = {
 	 */
 	countPadViolations(this: PlanningEngine, prims: RenderedPrim[], netName: string): number {
 		if (!prims.length) return 0;
-		const pads = this.allPads.filter(pd => pd.net !== netName);
-		if (!pads.length) return 0;
 		const geo = getGeoWasm();
 		if (!geo) return 1;   // 无 TS 回退：WASM 不可用时按「有违规」保守处理
+		let memo = this.padGeoMemo;
+		if (!memo || memo.pads !== this.allPads || memo.len !== this.allPads.length || memo.shapes !== this.padShapes) {
+			memo = {
+				pads: this.allPads,
+				len: this.allPads.length,
+				shapes: this.padShapes,
+				byPad: new WeakMap<EnginePad, { gi: GeoPadInput; reach: number }>(),
+				byNet: new Map<string, Array<{ gi: GeoPadInput; x: number; y: number; reach: number }>>(),
+			};
+			this.padGeoMemo = memo;
+		}
+		let padsIn = memo.byNet.get(netName);
+		if (!padsIn) {
+			padsIn = [];
+			for (const pd of this.allPads) {
+				if (pd.net === netName) continue;
+				let ent = memo.byPad.get(pd);
+				if (!ent) {
+					const sf = geoPadShapeFields(this.padDistInfo(pd).shape);
+					const through = pd.layer === 12 || pd.padType === 'th';
+					const layerMask = through ? 3 : pd.layer === 1 ? 1 : pd.layer === 2 ? 2 : 0;
+					const gi = geoPadInput(pd, sf, Math.max(pd.holeDiameter ?? 0, 0), layerMask);
+					ent = { gi, reach: this.padHalfExtent(pd) };
+					memo.byPad.set(pd, ent);
+				}
+				padsIn.push({ gi: ent.gi, x: pd.x, y: pd.y, reach: ent.reach });
+			}
+			memo.byNet.set(netName, padsIn);
+		}
+		if (!padsIn.length) return 0;
 		const primsIn = prims.map(p => geoPrimInput(p, p.layer ?? 1));
-		const padsIn: GeoPadInput[] = pads.map(pd => {
-			const sf = geoPadShapeFields(this.padDistInfo(pd).shape);
-			const through = pd.layer === 12 || pd.padType === 'th';
-			const layerMask = through ? 3 : pd.layer === 1 ? 1 : pd.layer === 2 ? 2 : 0;
-			return geoPadInput(pd, sf, Math.max(pd.holeDiameter ?? 0, 0), layerMask);
-		});
+		// 粗筛：只把与铜皮包围盒可能相交的焊盘送进 WASM。旧实现每次把全部异网
+		// 焊盘（~230 个）× 每个 1.5mil 采样点逐点算精确形状距离（inclusive 1.7s）。
+		// reach = 焊盘外包半对角线（padHalfExtent，含旋转/长盘/钻孔上界），
+		// need = 间距 + 半线宽；包围盒不相交的焊盘不可能违规，结果等价。
+		const halfW = this.netW(netName) / 2;
+		let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+		for (let i = 0; i < prims.length; i++) {
+			const p = prims[i];
+			if (p.kind === 'line') {
+				const x1 = p.x1 ?? 0, y1 = p.y1 ?? 0, x2 = p.x2 ?? 0, y2 = p.y2 ?? 0;
+				if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;
+				if (x2 < minX) minX = x2; if (x2 > maxX) maxX = x2;
+				if (y1 < minY) minY = y1; if (y1 > maxY) maxY = y1;
+				if (y2 < minY) minY = y2; if (y2 > maxY) maxY = y2;
+			} else {
+				const cx = p.cx ?? 0, cy = p.cy ?? 0, r = p.r ?? 0;
+				if (cx - r < minX) minX = cx - r; if (cx + r > maxX) maxX = cx + r;
+				if (cy - r < minY) minY = cy - r; if (cy + r > maxY) maxY = cy + r;
+			}
+		}
+		const need = this.drc.trackToPadMil + halfW;
+		const near: GeoPadInput[] = [];
+		if (Number.isFinite(minX)) {
+			for (let i = 0; i < padsIn.length; i++) {
+				const e = padsIn[i];
+				const r = e.reach + need;
+				if (e.x + r < minX || e.x - r > maxX || e.y + r < minY || e.y - r > maxY) continue;
+				near.push(e.gi);
+			}
+		} else {
+			for (const e of padsIn) near.push(e.gi);
+		}
+		if (!near.length) return 0;
 		// 采样（1.5mil / 0.3rad）+ 精确焊盘形状距离 + 通孔孔到孔检查全部在 WASM（rb_geo_pad_violations）
-		const bad = geo.padViolations(primsIn, padsIn, this.netW(netName) / 2, this.drc.trackToPadMil);
+		const bad = geo.padViolations(primsIn, near, halfW, this.drc.trackToPadMil);
 		return bad === null ? 1 : bad;
 	},
 

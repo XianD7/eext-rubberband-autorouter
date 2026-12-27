@@ -71,11 +71,27 @@ const methods = {
 				px = nx; py = ny;
 			}
 		}
+		// 2026-12-27 性能：旧实现每个采样段都线性扫全部动态障碍（O(段 × 障碍)，
+		// 剖面 self 4~6%）。多段路径改用空间网格只查包围盒附近候选；障碍按自身
+		// 盒入格，查询盒再外扩 2×maxR+1 覆盖「线段到圆心 < r+0.4」的全部可能，
+		// 后续仍走同一组精确谓词，判定结果不变。单段/小世界保留线性扫描（建索引
+		// 反而更贵）。
+		const useIdx = obs.length > 64 && segs.length >= 2;
+		const obsIdx = useIdx ? ObstacleIndex.of(obs) : null;
+		// 障碍盒已含自身半径（x±r），命中条件是「圆心到线段 < r+0.4」，
+		// 此时障碍盒距线段最多 0.4 → 查询盒外扩 0.5 即可覆盖全部命中候选。
+		const idxPad = obsIdx ? 0.5 : 0;
 		for (const [ax, ay, bx, by, layer] of segs) {
 			const segLen = Math.hypot(bx - ax, by - ay);
 			const midX = (ax + bx) / 2, midY = (ay + by) / 2;
 			const reach = segLen / 2 + 1;
-			for (const o of obs) {
+			const cands = obsIdx
+				? obsIdx.near(
+					Math.min(ax, bx) - idxPad, Math.min(ay, by) - idxPad,
+					Math.max(ax, bx) + idxPad, Math.max(ay, by) + idxPad,
+				)
+				: obs;
+			for (const o of cands) {
 				if (o.soft) continue;
 				if (o.net === netName) continue;
 				if (o.layer !== undefined && o.layer !== layer) continue;
@@ -147,7 +163,11 @@ const methods = {
 		const drc = this.drc;
 		const wNet = traceWidthForNet(drc, netName);
 		const rMax = Math.min(30, Math.max(20, wNet * 3));
+		// 本网/异网焊盘各只过滤一次（旧实现每个候选弧半径都对 allPads 全量 filter）
+		const sameNetPads = this.allPads.filter(pd => pd.net === netName);
+		const otherPads = this.allPads.filter(pd => pd.net !== netName);
 		const obsCache = new Map<number, RBObstacle[]>();
+		const obsIdxCache = new Map<number, ObstacleIndex<RBObstacle>>();
 		const obsFor = (layer: number): RBObstacle[] => {
 			let o = obsCache.get(layer);
 			if (!o) {
@@ -158,12 +178,19 @@ const methods = {
 			}
 			return o;
 		};
+		const obsIdxFor = (layer: number): ObstacleIndex<RBObstacle> => {
+			let idx = obsIdxCache.get(layer);
+			if (!idx) {
+				idx = new ObstacleIndex(obsFor(layer));
+				obsIdxCache.set(layer, idx);
+			}
+			return idx;
+		};
 		// 焊盘精确净距：按真实形状（矩形/椭圆/旋转）算弧到铜皮的有符号距离，
 		// 不用外包圆（圆在矩形角部外扩，误杀）。needCu = 间距 + 半线宽。
 		const arcPadClear = (cx: number, cy: number, r: number, a0: number, sw: number, layer: number): boolean => {
 			const needCu = this.drc.trackToPadMil + wNet / 2;
-			const near = this.allPads.filter(pd =>
-				pd.net !== netName &&
+			const near = otherPads.filter(pd =>
 				(pd.layer === 12 || pd.padType === 'th' || pd.layer === layer) &&
 				Math.hypot(pd.x - cx, pd.y - cy) < r + 150);
 			if (!near.length) return true;
@@ -182,12 +209,15 @@ const methods = {
 			return true;
 		};
 		// 圆弧净距检查（只查圆角邻域内的障碍，包围盒快拒）
+		// 2026-12-27 性能：每个采样点 × 全部障碍线性扫是 smoothCorners 的热点；
+		// 障碍按自身盒入格，命中（点距圆心 < r）时障碍盒必含该点，直接点查询即可。
 		const arcClear = (cx: number, cy: number, r: number, a0: number, sw: number, layer: number): boolean => {
-			const obs = obsFor(layer);
+			const idx = obsIdxFor(layer);
 			const steps = Math.max(3, Math.ceil(Math.abs(sw) / (Math.PI / 12)));
 			for (let k = 0; k <= steps; k++) {
 				const a = a0 + (sw * k) / steps;
 				const px = cx + r * Math.cos(a), py = cy + r * Math.sin(a);
+				const obs = idx.near(px, py, px, py);
 				for (const o of obs) {
 					if (o.soft) continue;
 					if (o.net && o.net === netName) continue;
@@ -211,7 +241,7 @@ const methods = {
 		// 两条腿上切掉，第三条分支随之断连。焊盘中心不算（下方按「切点仍在铜皮内」处理）
 		{
 			const padKeys = new Set<string>();
-			for (const pd of this.allPads) if (pd.net === netName) padKeys.add(kOf(pd.x, pd.y));
+			for (const pd of sameNetPads) padKeys.add(kOf(pd.x, pd.y));
 			const endCount = new Map<string, number>();
 			for (const p of prims) {
 				if (p.kind !== 'line') continue;
@@ -223,7 +253,7 @@ const methods = {
 		// 焊盘中心）。改为圆角时按「切点仍在焊盘铜皮内」判定——小半径时切点落在
 		// 焊盘上，圆过焊盘不断连，还能消掉隐藏硬角。
 		const padAt = new Map<string, { radius: number; bodyRadius: number }>();
-		for (const pd of this.allPads) if (pd.net === netName) padAt.set(kOf(pd.x, pd.y), { radius: pd.radius ?? 0, bodyRadius: pd.bodyRadius ?? 0 });
+		for (const pd of sameNetPads) padAt.set(kOf(pd.x, pd.y), { radius: pd.radius ?? 0, bodyRadius: pd.bodyRadius ?? 0 });
 		for (let i = 0; i < seq.length; i++) {
 			const cur = seq[i];
 			const nxt = seq[i + 1];

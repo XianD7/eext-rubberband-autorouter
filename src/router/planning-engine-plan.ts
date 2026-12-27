@@ -71,6 +71,8 @@ const methods = {
 			}
 		}
 		this.padObstacleCache.clear();
+		this.gridCellCache.clear();
+		this.gridFailCache.clear();
 		this.padViolationGrid.clear();
 		this.padExtentCache.clear();
 		this.rowInfo.clear();

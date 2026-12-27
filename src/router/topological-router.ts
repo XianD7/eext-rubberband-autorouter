@@ -157,8 +157,28 @@ function normalizeViaObj(v: any): {
 	};
 }
 
-/** 让出主线程，保证写入过程中画布可重绘 */
+/**
+ * 让出主线程，保证写入过程中画布可重绘。
+ * 用 MessageChannel 而非 setTimeout(0)：浏览器/扩展沙箱的后台标签页会把
+ * 定时器节流到 ~1s（扩展环境实测约 15ms 起），写入/拉紧循环的每次让出
+ * 都会被放大；postMessage 宏任务不受定时器节流影响。
+ */
 function breathe(): Promise<void> {
+	const MC = (globalThis as any).MessageChannel;
+	if (typeof MC === 'function') {
+		return new Promise<void>(resolve => {
+			try {
+				const ch = new MC();
+				ch.port1.onmessage = () => {
+					try { ch.port1.close(); ch.port2.close(); } catch { /* ignore */ }
+					resolve();
+				};
+				ch.port2.postMessage(0);
+				return;
+			} catch { /* 构造失败退回 setTimeout */ }
+			setTimeout(resolve, 0);
+		});
+	}
 	return new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
@@ -231,17 +251,29 @@ export class TopologicalRouter {
 		try {
 			const batch = [...this.livePending.entries()];
 			this.livePending.clear();
-			for (const [name, g] of batch) {
-				if (this.finalizing) { this.livePending.clear(); return; }
-				try {
-					if (!g.prims.length) {
-						await this.deleteNet(name);
-					} else if (this.netWrittenSig.get(name) !== this.netSig(mergePrims(g.prims), g.vias)) {
-						await this.writeNet(name, g.prims, g.vias);
+			// 整批网放进同一个 EDA 命令组：之前逐网 writeNet 各开关一次事务，
+			// 每个网提交都会触发画布重绘/飞线重算；合并后一批只提交一次。
+			// 无几何变化的网按签名跳过；失败网（prims 空）只是删除，同样在组内。
+			const todo = batch.filter(([name, g]) =>
+				!g.prims.length || this.netWrittenSig.get(name) !== this.netSig(mergePrims(g.prims), g.vias));
+			if (todo.length) {
+				await this.withCanvasLock(() => this.withCommandGroup('RRouter 实时预览批量写入', async () => {
+					for (const [name, g] of todo) {
+						if (this.finalizing) { this.livePending.clear(); return; }
+						try {
+							if (!g.prims.length) {
+								await this.deleteNetLocked(name);
+							} else {
+								await this.deleteNetLocked(name);
+								if (this.currentOptions?.livePreview !== false) {
+									await this.createNetPrimitivesLocked(name, g.prims, g.vias);
+								}
+							}
+						} catch (err) {
+							console.warn('[RRouter] 节拍写入失败:', err);
+						}
 					}
-				} catch (err) {
-					console.warn('[RRouter] 节拍写入失败:', err);
-				}
+				}));
 			}
 		} finally {
 			this.liveFlushing = false;
@@ -283,7 +315,11 @@ export class TopologicalRouter {
 				console.warn('[RRouter] 写入任务失败:', err);
 				this.onLog?.('写入图元失败：' + (err instanceof Error ? err.message : String(err)), 'error');
 			}
-			if (this.applyPending.size) await new Promise<void>(r => setTimeout(r, 30));
+			// 2026-12-27：这里每处理一条 Worker 消息都让出一次事件循环。预览写入
+			// 已改为 5s 节拍批量提交，applyNet/applyRipup 绝大多数只更新内存队列，
+			// 不再原地写画布；旧的 setTimeout(30ms) 既无谓拖慢消息消费，在浏览器
+			// 后台标签页还会被节流到 ~1s/条。用 breathe()（MessageChannel）让出。
+			if (this.applyPending.size) await breathe();
 		}
 		this.applyDraining = false;
 		const waiters = this.applyWaiters.splice(0);
@@ -1734,13 +1770,22 @@ export class TopologicalRouter {
 				// 被清理的网从 ID 记录里移除：writeNet 内部的 deleteNet 会因此直接返回，
 				// 不再触发按网名的全文档扫描；keep 网保留记录供后续重跑清理
 				for (const n of toPurge) { this.netPrimIds.delete(n); this.touchedNets.delete(n); }
+				const rewriteNets: string[] = [];
 				for (const name of managed) {
 					if (keep.has(name)) continue;
 					const prims = finalPrims.get(name) ?? [];
-					const vias = finalVias.get(name) ?? [];
 					if (!prims.length) continue;
 					this.ioTiming.finalRewrites++;
-					await this.writeNet(name, prims, vias, true);
+					rewriteNets.push(name);
+				}
+				if (rewriteNets.length) {
+					// 收尾重写的多个网也合进一个命令组一次提交，减少整批重绘
+					await this.withCanvasLock(() => this.withCommandGroup(`RRouter 收尾重写 ${rewriteNets.length} 网`, async () => {
+						for (const name of rewriteNets) {
+							await this.deleteNetLocked(name);
+							await this.createNetPrimitivesLocked(name, finalPrims.get(name) ?? [], finalVias.get(name) ?? []);
+						}
+					}));
 				}
 				this.ioTiming.finalSkips = keep.size;
 				this.ioTiming.finalizeMs = Date.now() - _finT;
@@ -2294,13 +2339,23 @@ export class TopologicalRouter {
 				if (rewrite.length) {
 					// 批量清理一次（3 类全扫）代替逐网 purgeNetFromDocument（每网 3 类 × 2 轮）
 					await this.purgeManagedNets(new Set(rewrite));
+					const items: Array<{ name: string; ps: RenderedPrim[]; vs: PlannedVia[] }> = [];
 					for (const name of rewrite) {
 						rewritten.add(name);
 						this.netPrimIds.delete(name);
 						this.touchedNets.delete(name);
 						const ps = primsOf.get(name) ?? [];
-						if (ps.length) await this.writeNet(name, ps, viasOf.get(name) ?? [], true);
+						if (ps.length) items.push({ name, ps, vs: viasOf.get(name) ?? [] });
 						changed++;
+					}
+					if (items.length) {
+						// 核对重写的网也合进一个命令组一次提交
+						await this.withCanvasLock(() => this.withCommandGroup(`RRouter 画布核对重写 ${items.length} 网`, async () => {
+							for (const it of items) {
+								await this.deleteNetLocked(it.name);
+								await this.createNetPrimitivesLocked(it.name, it.ps, it.vs);
+							}
+						}));
 					}
 				}
 				if (rewrite.length) this.onLog?.(`画布核对：重写 ${rewrite.length} 个网络（数量与引擎终态不符）`, 'warn');
@@ -2312,6 +2367,7 @@ export class TopologicalRouter {
 
 	/** 一次性清理多个网络的全部图元（各扫描一次，批量删除） */
 	private async purgeManagedNets(nets: Set<string>): Promise<number> {
+		if (!nets.size) return 0;
 		let removed = 0;
 		const classes = ['pcb_PrimitiveLine', 'pcb_PrimitiveArc', 'pcb_PrimitiveVia'] as const;
 		for (const cls of classes) {

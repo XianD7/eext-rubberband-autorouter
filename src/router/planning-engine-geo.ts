@@ -514,13 +514,23 @@ const methods = {
 		// capsule 端点）。可视图在重合圆上会各自生成切点，路径便沿一串几乎同心的
 		// 小圆「扇贝式」抖动（0.05rad 级碎片弧 + 3mil 短线）。这里按几何去重，
 		// 同一位置保留可用性最高的一个：可绕行 > 仅阻挡 > 只建图。
+		// 注意：去重必须覆盖全量 dynamicObstacles —— 同一网分批提交（部分连通后
+		// 续布）或回滚恢复会在旧障碍上叠加新障碍，只对新增批次去重会留下与旧
+		// 障碍重合的圆，实测 diptrace 走线结果因此改变（128546→132697mil）。
+		// 2026-12-27 尝试过只对新增切片去重以省 CPU，结果语义不等价，已回退。
 		const rank = (o: RBObstacle): number => (o.soft ? 2 : o.blockerOnly ? 1 : 0);
 		const uniq = new Map<string, RBObstacle>();
 		for (const o of this.dynamicObstacles) {
 			// 防御：坐标不全的障碍不进去重键（toFixed 会崩）、也不进世界——
 			// 引擎自建障碍必然齐备，脏的只可能来自画布收集的静态世界
 			if (!o || !Number.isFinite(o.x) || !Number.isFinite(o.y) || !Number.isFinite(o.r)) continue;
-			const key = `${o.layer ?? ''}|${o.net ?? ''}|${o.x.toFixed(1)}|${o.y.toFixed(1)}|${o.r.toFixed(2)}${o.forceBlock ? '|f' : ''}`;
+			// 键按障碍对象记忆化：障碍坐标/层/网在创建后不变，旧实现每次全量去重都
+			// 对所有障碍重跑 5 次 toFixed（self 5~6%）；字符串内容与原口径逐字节一致。
+			let key = this.obstacleKeyMemo.get(o);
+			if (key === undefined) {
+				key = `${o.layer ?? ''}|${o.net ?? ''}|${o.x.toFixed(1)}|${o.y.toFixed(1)}|${o.r.toFixed(2)}${o.forceBlock ? '|f' : ''}`;
+				this.obstacleKeyMemo.set(o, key);
+			}
 			const prev = uniq.get(key);
 			if (!prev || rank(o) < rank(prev)) uniq.set(key, o);
 		}

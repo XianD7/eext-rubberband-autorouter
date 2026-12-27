@@ -205,17 +205,22 @@ export class ObstacleIndex<T extends IndexedCircle> {
 	readonly grid: SpatialGrid;
 	readonly list: T[];
 	readonly length: number;
+	/** 列表内最大 |r|：调用方按「点/线段 + 半径」判定时需要至少外扩这么多才不漏候选 */
+	readonly maxR: number;
 
 	constructor(list: T[], cell = DEFAULT_CELL) {
 		this.list = list;
 		this.length = list.length;
 		this.grid = new SpatialGrid(cell);
+		let maxR = 0;
 		for (let i = 0; i < list.length; i++) {
 			const o = list[i];
 			if (!o) continue;
+			if (Number.isFinite(o.r) && Math.abs(o.r) > maxR) maxR = Math.abs(o.r);
 			const b = obstacleBox(o);
 			this.grid.insert(i, b[0], b[1], b[2], b[3]);
 		}
+		this.maxR = maxR;
 	}
 
 	/** 候选障碍（盒相交，层不过滤）；顺序未定义 */
