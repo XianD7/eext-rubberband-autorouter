@@ -18,7 +18,8 @@ export function isWorkerSupported(): boolean {
 }
 
 /**
- * 创建规划 Worker；环境不支持时返回 null（调用方回退到主线程计算）。
+ * 创建规划 Worker；环境不支持或创建失败时返回 null —— 调用方不得回退主线程同步求解
+ * （WASM 同步求解会卡死编辑器/devtools 白屏），而是直接中止本次布线并报错。
  */
 export function createPlanningWorker(): Worker | null {
 	if (!isWorkerSupported()) return null;

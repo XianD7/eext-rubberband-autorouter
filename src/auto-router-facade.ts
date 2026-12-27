@@ -270,6 +270,7 @@ export class AutoRouterFacade {
 							// 关闭窗口 = 同步停止布线（安全停止，已写入走线保留）；
 							// 否则布线会在无 UI 的后台继续跑（用户实测反馈）
 							if (this.busy) this.cancel();
+							else this.router?.releaseWorker();  // 空闲关窗：terminate 常驻 Worker，防止泄漏
 							this.progressVisible = false;
 							void this.bridge.close(PROGRESS_ID);
 						} else if (msg.type === 'rerun') {
@@ -284,6 +285,7 @@ export class AutoRouterFacade {
 						this.progressVisible = false;
 						this.bridge.forget(PROGRESS_ID);
 						if (this.busy) this.cancel();
+						else this.router?.releaseWorker();  // 标题栏 X 关窗：空闲时释放常驻 Worker
 					},
 				},
 			);
