@@ -794,6 +794,7 @@ export class TopologicalRouter {
 					await api.modify(id, { x, y });
 					return true;
 				},
+				isBrowser: isBrowserRuntime(),
 			};
 			// 第一次回写失败即中止整个拉紧（见 TightenWriteback）：终止 Worker / 让回退任务退出
 			let session: { halt(): void } | null = null;

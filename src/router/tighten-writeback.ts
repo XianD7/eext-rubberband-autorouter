@@ -56,6 +56,32 @@ export interface WritebackApi {
 	 * 仍由 applyViaMove 现读坐标校验是否真的落位。
 	 */
 	modifyVia?(id: string, x: number, y: number): Promise<boolean>;
+	/**
+	 * 当前是否浏览器版 EDA（非桌面客户端）。浏览器版画布 create/delete 走 JS 异步管线：
+	 * createAll 并发从 16 降到 4 并在每槽/每网之间让出事件循环，避免批量接口排队导致
+	 * 旧图元来不及清理（2026-12-27 与寻路写入同一问题，见 topological-router.ts）。
+	 */
+	isBrowser?: boolean;
+}
+
+/** 让出主线程宏任务（MessageChannel 不受浏览器后台定时器节流影响） */
+function breathe(): Promise<void> {
+	const MC = (globalThis as any).MessageChannel;
+	if (typeof MC === 'function') {
+		return new Promise<void>(resolve => {
+			try {
+				const ch = new MC();
+				ch.port1.onmessage = () => {
+					try { ch.port1.close(); ch.port2.close(); } catch { /* ignore */ }
+					resolve();
+				};
+				ch.port2.postMessage(0);
+				return;
+			} catch { /* 构造失败退回 setTimeout */ }
+			setTimeout(resolve, 0);
+		});
+	}
+	return new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
 /** 几何匹配容差（mil）：覆盖弧读回 0.1mil / 0.1° 取整带来的偏差 */
@@ -1051,6 +1077,7 @@ export class TightenWriteback {
 	private haltMsg = '';
 	/** 回写失败次数 */
 	public rollbacks = 0;
+	private readonly browser: boolean;
 
 	constructor(
 		private api: WritebackApi,
@@ -1062,6 +1089,7 @@ export class TightenWriteback {
 		/** 画布 lineWidth 读成 0/缺失时取的线宽（= 读侧建模型的回退线宽，通常 drc.traceWidthMil；见 widthOrDefault） */
 		private defaultWidth = 0,
 	) {
+		this.browser = !!api.isBrowser;
 		for (const r of runs) {
 			this.runs.set(r.id, { ...r, prims: [...r.prims], curLen: r.origLen, superseded: false });
 			const arr = this.byNet.get(r.net);
@@ -1449,7 +1477,9 @@ export class TightenWriteback {
 	private async createAll(net: string, calls: CreateCall[], width: number): Promise<void> {
 		if (!calls.length) return;
 		if (calls.length === 1) { await this.create(net, calls[0], width); return; }
-		const CONCURRENCY = 16;
+		// 浏览器版降到 4 并发并在每槽后让出事件循环：桌面端 16 并发实测快，
+		// 浏览器画布管线经不起批量 create 积压（与寻路写入同一口径）。
+		const CONCURRENCY = this.browser ? 4 : 16;
 		let next = 0;
 		let firstErr: unknown = null;
 		const lanes = Array.from({ length: Math.min(CONCURRENCY, calls.length) }, async () => {
@@ -1458,6 +1488,7 @@ export class TightenWriteback {
 				const idx = next++;
 				try { await this.create(net, calls[idx], width); }
 				catch (err) { if (!firstErr) firstErr = err; }
+				if (this.browser) await breathe();
 			}
 		});
 		await Promise.all(lanes);
@@ -1470,6 +1501,8 @@ export class TightenWriteback {
 		const arcs = items.filter(c => c.cls === 'arc').map(c => c.id);
 		try { if (lines.length) await this.api.deleteLines(lines); } catch { /* 由校验发现 */ }
 		try { if (arcs.length) await this.api.deleteArcs(arcs); } catch { /* 由校验发现 */ }
+		// 浏览器版：删旧后让出一次，等画布应用删除再派发新建（避免新线被合并/残留）
+		if (this.browser && (lines.length || arcs.length)) await breathe();
 	}
 
 	/**
@@ -1758,6 +1791,7 @@ export class TightenWriteback {
 			// 剩下的画布铜（其它模型铜、不认识的铜）已经盖住它：不重复建
 			if (!uncoveredPoint(t.item, remain)) continue;
 			try { await this.create(net, t.call, width); } catch { createFailed++; }
+			if (this.browser) await breathe();
 		}
 		const chk = await this.checkAndRepair(net, oldItems, others, newItems, preBad);
 		const issues: CopperIssue[] = [
