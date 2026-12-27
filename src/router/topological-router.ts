@@ -1196,12 +1196,14 @@ export class TopologicalRouter {
 			}
 			// 停止/关闭弹窗可能发生在握手/读取 PCB 期间：尽早退出，不能继续建 Worker 跑完整布线
 			if (this.shouldCancel) return this.cancelledSummary();
-			// 重新布线：先清理上一轮由本扩展写入画布的图元。否则旧走线会在本轮
-			// 被 collectStaticObstacles 当成静态障碍，迫使新走线绕行甚至叠画。
-			if (this.netPrimIds.size || this.touchedNets.size) {
+			// 重新布线：上一轮由本扩展写入的图元默认由后面的「清理旧走线」一次性
+			// clearRouting('all') 清掉（不再逐网 deleteNet，实测 64 网时逐个 get+delete
+			// 要数秒）。只有保留既有走线模式（clearExistingTraces=false）才在这里
+			// 按图元类型批量删掉自己上一轮的图元，避免被当成静态障碍。
+			if (options.clearExistingTraces === false && (this.netPrimIds.size || this.touchedNets.size)) {
 				const previous = new Set([...this.netPrimIds.keys(), ...this.touchedNets]);
 				this.onProgress?.({ stage: '清理画布', percentage: 2, message: '正在清理上一轮走线...' });
-				for (const name of previous) await this.deleteNet(name);
+				await this.purgeManagedNets(previous);
 				this.onLog?.(`重新布线：已清理上一轮 ${previous.size} 个网络的走线`, 'info');
 			}
 
@@ -1269,7 +1271,9 @@ export class TopologicalRouter {
 				this.onProgress?.({ stage: '委托内置路由器', percentage: 20, message: `${engineLabel} 处理 ${networks.length} 个网络...` });
 				if (options.clearExistingTraces !== false) {
 					try {
-						await this.purgeNetsBatch(new Set(networks.map(n => n.name)));
+						const _tc0 = Date.now();
+						await this.clearCanvasRouting(new Set(networks.map(n => n.name)), excluded);
+						this.ioTiming.clearMs += Date.now() - _tc0;
 					} catch { /* 清理失败不阻断 */ }
 				}
 				const t0 = Date.now();
@@ -1565,10 +1569,12 @@ export class TopologicalRouter {
 				this.onProgress?.({ stage: '清理旧走线', percentage: 12, message: '正在清理待布网络的既有走线...' });
 				try {
 					const _tc0 = Date.now();
-					const purged = await this.purgeNetsBatch(new Set(networks.map(n => n.name)));
+					const cleared = await this.clearCanvasRouting(new Set(networks.map(n => n.name)), excluded);
 					this.ioTiming.clearMs += Date.now() - _tc0;
-					if (purged.prims > 0) {
-						this.onLog?.(`已清理 ${purged.nets} 个网络的 ${purged.prims} 段既有走线（重新布线）`, 'info');
+					if (cleared.viaApi) {
+						this.onLog?.('已通过 EDA 清除布线 API 一次性清理全部既有走线（重新布线）', 'info');
+					} else if (cleared.prims > 0) {
+						this.onLog?.(`已清理 ${cleared.nets} 个网络的 ${cleared.prims} 段既有走线（重新布线）`, 'info');
 					}
 				} catch { /* 清理失败不阻断布线 */ }
 			}
@@ -2130,6 +2136,49 @@ export class TopologicalRouter {
 		}
 		this.touchedNets.delete(name);
 		this.ioTiming.deleteMs += Date.now() - _dT;
+	}
+
+	/**
+	 * 清理既有布线（重跑 / 开始布线前的「重新布线」语义）。
+	 *
+	 * 首选 EDA 原生 `pcb_Document.clearRouting('all')`：一次性清除整板导线/圆弧/过孔
+	 *（实测 1ms 级别，不用逐网 get+delete）；排除网络（GND/手动排除）的既有走线必须
+	 * 保留 —— 只有这些网络在画布上确实有铜时，才回退到按网络批量删除（3 类 getAll
+	 * + 3 次批量 delete，仍然不是逐根删）。
+	 */
+	private async clearCanvasRouting(
+		netNames: Set<string>,
+		excluded: Set<string>,
+	): Promise<{ nets: number; prims: number; viaApi: boolean }> {
+		if (excluded.size && await this.canvasHasPrimitivesOf(excluded)) {
+			const r = await this.purgeNetsBatch(netNames);
+			return { ...r, viaApi: false };
+		}
+		const docApi: any = (eda as any)?.pcb_Document;
+		if (docApi && typeof docApi.clearRouting === 'function') {
+			try {
+				const ok = await docApi.clearRouting('all');
+				if (ok) return { nets: netNames.size, prims: 0, viaApi: true };
+				console.warn('[RRouter] pcb_Document.clearRouting 返回 false，回退按网络批量清理');
+			} catch (err) {
+				console.warn('[RRouter] pcb_Document.clearRouting 调用失败，回退按网络批量清理:', err);
+			}
+		}
+		const r = await this.purgeNetsBatch(netNames);
+		return { ...r, viaApi: false };
+	}
+
+	/** 指定网络集合在画布上是否存在导线/圆弧/过孔（用于判断排除网络能否保留） */
+	private async canvasHasPrimitivesOf(netNames: Set<string>): Promise<boolean> {
+		for (const cls of ['pcb_PrimitiveLine', 'pcb_PrimitiveArc', 'pcb_PrimitiveVia'] as const) {
+			try {
+				const items = await (eda as any)[cls].getAll();
+				for (const it of items ?? []) {
+					if (netNames.has(String((it as any)?.net ?? ''))) return true;
+				}
+			} catch { /* 某类读取失败不阻断 */ }
+		}
+		return false;
 	}
 
 	/**
