@@ -248,6 +248,36 @@ function normalizeFillObj(f: any): any {
 }
 
 /**
+ * 当前是否是浏览器版 EDA（非桌面客户端）。
+ * 2026-12-27 对比实测：同一份代码 diptrace 客户端稳定 26s；Edge 浏览器 10min 且残留
+ * 重叠 DRC，Chrome 首次 39s 无 DRC、再次 1m38s 有 13 个 DRC。浏览器 EDA 的
+ * canvas create/delete 走 JS 侧异步管线，主线程一次性灌入几十个并发调用 + 5s 一波
+ * 全量重写会让其队列排队/来不及清理（旧导线残留叠画）。浏览器下降低并发与预览
+ * 插入频率，给画布管线留出应用/清理时间。
+ */
+let browserRuntimeCached: boolean | null = null;
+function isBrowserRuntime(): boolean {
+	if (browserRuntimeCached !== null) return browserRuntimeCached;
+	let result = false;
+	try {
+		const env = (eda as any)?.sys_Environment;
+		if (env && typeof env.isClient === 'function') {
+			result = env.isClient() === false;
+			browserRuntimeCached = result;
+		}
+	} catch { /* 环境查询失败按桌面端处理 */ }
+	return result;
+}
+
+/**
+ * 画布节拍让出：浏览器下每写一个网/每个并发槽让出一次事件循环（MessageChannel，
+ * 不受后台定时器节流），让 EDA 画布管线有机会应用上一批 delete/create。
+ */
+async function paceCanvas(): Promise<void> {
+	if (isBrowserRuntime()) await breathe();
+}
+
+/**
  * 让出主线程，保证写入过程中画布可重绘。
  * 用 MessageChannel 而非 setTimeout(0)：浏览器/扩展沙箱的后台标签页会把
  * 定时器节流到 ~1s（扩展环境实测约 15ms 起），写入/拉紧循环的每次让出
@@ -329,21 +359,47 @@ export class TopologicalRouter {
 	/** 节拍刷新的待写队列（name → 最新几何；prims 为空表示该网要删除） */
 	private livePending = new Map<string, { prims: RenderedPrim[]; vias: PlannedVia[] }>();
 	private liveTimer: ReturnType<typeof setInterval> | null = null;
-	/** 画布刷新间隔：全局统一 5 秒一次（用户指定） */
-	private readonly LIVE_INTERVAL_MS = 5000;
+	/**
+	 * 画布刷新间隔：桌面端 5 秒一次（用户指定）；浏览器版延长到 12 秒。
+	 * 浏览器 EDA 的 create/delete 需要时间应用，节拍过密会让多批中间态排队叠加
+	 * （2026-12-27 Edge 10min / Chrome 1m38s 且残留重叠 DRC）。降低插入频率后
+	 * 中间态重写次数更少，终态收尾也更容易一次落盘。
+	 */
+	private liveIntervalMs(): number {
+		return isBrowserRuntime() ? 12000 : 5000;
+	}
 
 	private ensureLiveTimer(): void {
 		if (this.liveTimer) return;
-		this.liveTimer = setInterval(() => { void this.flushLive(); }, this.LIVE_INTERVAL_MS);
+		this.liveTimer = setInterval(() => { void this.flushLive(); }, this.liveIntervalMs());
 	}
 
 	/** 节拍到点：把累积的最新几何批量写入画布 */
 	private liveFlushing = false;
+	/** 当前在途的实时预览写入 Promise（收尾必须先等它结束，不能与 purge/rewrite 并发） */
+	private liveFlushPromise: Promise<void> | null = null;
 	private async flushLive(): Promise<void> {
-		// 防重入：写入慢于 5s 节拍时，上一批没写完就跳过本拍（否则多个 flush
+		// 防重入：写入慢于节拍时，上一批没写完就跳过本拍（否则多个 flush
 		// 并发 delete/create 同一批网络，画布反复闪烁且 create 调用量翻倍）。
 		if (this.liveFlushing || this.finalizing || !this.livePending.size) return;
 		this.liveFlushing = true;
+		this.liveFlushPromise = this.flushLiveInner();
+		try {
+			await this.liveFlushPromise;
+		} finally {
+			this.liveFlushPromise = null;
+			this.liveFlushing = false;
+		}
+	}
+
+	/** 等待在途实时预览写入结束（调用前应已置 finalizing=true / stopLiveTimer） */
+	private async waitLiveFlush(): Promise<void> {
+		const p = this.liveFlushPromise;
+		if (!p) return;
+		try { await p; } catch { /* 单批写入异常已在内部 warn */ }
+	}
+
+	private async flushLiveInner(): Promise<void> {
 		try {
 			const batch = [...this.livePending.entries()];
 			this.livePending.clear();
@@ -355,7 +411,7 @@ export class TopologicalRouter {
 			if (todo.length) {
 				await this.withCanvasLock(() => this.withCommandGroup('RRouter 实时预览批量写入', async () => {
 					for (const [name, g] of todo) {
-						if (this.finalizing) { this.livePending.clear(); return; }
+						if (this.finalizing || this.shouldCancel) { this.livePending.clear(); return; }
 						try {
 							if (!g.prims.length) {
 								await this.deleteNetLocked(name);
@@ -368,11 +424,13 @@ export class TopologicalRouter {
 						} catch (err) {
 							console.warn('[RRouter] 节拍写入失败:', err);
 						}
+						// 浏览器版：每个网之间让出一次，给画布管线应用/清理的时间
+						await paceCanvas();
 					}
 				}));
 			}
-		} finally {
-			this.liveFlushing = false;
+		} catch (err) {
+			console.warn('[RRouter] 实时预览批次异常:', err);
 		}
 	}
 
@@ -1467,7 +1525,7 @@ export class TopologicalRouter {
 			if (options.clearExistingTraces === false && (this.netPrimIds.size || this.touchedNets.size)) {
 				const previous = new Set([...this.netPrimIds.keys(), ...this.touchedNets]);
 				this.onProgress?.({ stage: '清理画布', percentage: 2, message: '正在清理上一轮走线...' });
-				await this.purgeManagedNets(previous);
+				await this.withCanvasLock(() => this.purgeManagedNets(previous));
 				this.onLog?.(`重新布线：已清理上一轮 ${previous.size} 个网络的走线`, 'info');
 			}
 
@@ -1811,6 +1869,16 @@ export class TopologicalRouter {
 			await this.applyIdle();
 			this.ioTiming.flushMs += Date.now() - _tfl0;
 
+			// 定稿闸门提前到失败网清理之前：先停节拍、等在途实时预览写完，
+			// 之后的 delete/purge/rewrite 才不会被一批迟到的 preview create 并发穿插
+			// （浏览器 EDA 写入慢，旧实现在这里与在途 flushLive 竞争 → 旧几何残留叠画，
+			// 2026-12-27 Edge 10min / Chrome 13 个 DRC 的根因之一）。
+			if (!this.shouldCancel) {
+				this.finalizing = true;   // 定稿：节拍/迟到消息不再写画布
+				this.stopLiveTimer();     // 停节拍并丢弃未刷新的中间态（终态由收尾权威重写）
+				await this.waitLiveFlush();
+			}
+
 			// 最终对账：完全失败的网不得残留图元；部分连通的网要保留已布走线
 			// （否则一条连接失败会把整网其它已布好的线段一并删掉）。
 			const partial = new Set(result.partial ?? []);
@@ -1840,7 +1908,6 @@ export class TopologicalRouter {
 			// + 9 过孔（引擎终态 96 prims），7 个孤立过孔被 EDA 判 Connection
 			// Error。引擎终态权威，两种模式同一对账路径。
 			if (!this.shouldCancel) {
-				this.finalizing = true;   // 定稿：之后的迟到消息不再写画布
 				const finalPrims = new Map<string, RenderedPrim[]>();
 				const finalVias = new Map<string, PlannedVia[]>();
 				for (const n of result.nets) finalPrims.set(n.name, n.prims);
@@ -1870,7 +1937,7 @@ export class TopologicalRouter {
 					if (this.netWrittenSig.get(name) === this.netSig(mergePrims(prims), vias)) keep.add(name);
 				}
 				const toPurge = new Set<string>([...managed].filter((n) => !keep.has(n)));
-				const purgedTotal = await this.purgeManagedNets(toPurge);
+				const purgedTotal = await this.withCanvasLock(() => this.purgeManagedNets(toPurge));
 				if (purgedTotal) this.onLog?.(`收尾：一次性清理 ${purgedTotal} 个图元`, 'info');
 				// 被清理的网从 ID 记录里移除：writeNet 内部的 deleteNet 会因此直接返回，
 				// 不再触发按网名的全文档扫描；keep 网保留记录供后续重跑清理
@@ -1887,8 +1954,11 @@ export class TopologicalRouter {
 					// 收尾重写的多个网也合进一个命令组一次提交，减少整批重绘
 					await this.withCanvasLock(() => this.withCommandGroup(`RRouter 收尾重写 ${rewriteNets.length} 网`, async () => {
 						for (const name of rewriteNets) {
+							if (this.shouldCancel) return;
 							await this.deleteNetLocked(name);
 							await this.createNetPrimitivesLocked(name, finalPrims.get(name) ?? [], finalVias.get(name) ?? []);
+							// 浏览器版：逐网之间让出事件循环，避免整批终态 create 挤爆画布管线
+							await paceCanvas();
 						}
 					}));
 				}
@@ -2017,8 +2087,12 @@ export class TopologicalRouter {
 			}
 			this.engine = null;
 			this.forceFinish = null;
-			this.finalizing = false;
+			// 停止/出错/正常收尾统一：先封住节拍并等在途 preview 写入结束，
+			// 再允许下一轮重跑（避免旧批次在下一轮开始后继续往画布写旧几何）。
+			this.finalizing = true;
 			this.stopLiveTimer();
+			await this.waitLiveFlush();
+			this.finalizing = false;
 			this.isRouting = false;
 			// 2026-12-27：正常完成**不 terminate**——进度窗「重跑」复用同一个 Worker/已加载的
 			// WASM 实例。EDA 沙箱里重新创建 Worker 再握手曾实测 wasm-ready 超时（9973042），
@@ -2206,7 +2280,7 @@ export class TopologicalRouter {
 			this.emitStats();
 			return;
 		}
-		// 全局节拍刷新：画布统一每 5 秒刷新一次（用户指定）。不再「引擎报一次
+		// 全局节拍刷新：画布按节拍批量刷新（桌面端 5 秒、浏览器版 12 秒）。不再「引擎报一次
 		// 就写一次」——撕毁重试中同一网络一轮会输出 5+ 次，每次都 delete+create
 		// 全部图元并触发 EDA 重算飞线，是预览模式最大的时间开销。现在是把期间
 		// 累积的最新几何存进 livePending，节拍到了一次性批量写入。
@@ -2373,8 +2447,13 @@ export class TopologicalRouter {
 					if (id) { ids.push(id); hits.add(n); }
 				}
 				if (ids.length) {
-					await del(ids);
-					prims += ids.length;
+					const res = await del(ids);
+					if (res === false) {
+						// 浏览器版 delete 失败返回 false：标记画布核对，避免旧走线残留
+						this.needsCanvasAudit = true;
+					} else {
+						prims += ids.length;
+					}
 				}
 			} catch { /* 该类图元读取/删除失败不影响其它 */ }
 		};
@@ -2484,18 +2563,31 @@ export class TopologicalRouter {
 		if (!nets.size) return 0;
 		let removed = 0;
 		const classes = ['pcb_PrimitiveLine', 'pcb_PrimitiveArc', 'pcb_PrimitiveVia'] as const;
-		for (const cls of classes) {
-			try {
-				const items = await (eda as any)[cls].getAll();
-				const ids = (items ?? [])
-					.map((o: any) => ({ o, net: canvasObjNet(o), id: primitiveIdOf(o) }))
-					.filter((e: any) => e.id && nets.has(e.net))
-					.map((e: any) => e.id);
-				if (ids.length) {
-					await (eda as any)[cls].delete(ids);
-					removed += ids.length;
-				}
-			} catch { /* ignore */ }
+		// 最多两轮：delete 返回 false/抛错（浏览器版批量删除偶发只生效一部分或失败）
+		// 时重扫一轮再删；仍失败则标记画布核对兜底。
+		for (let round = 0; round < 2; round++) {
+			let retry = false;
+			for (const cls of classes) {
+				try {
+					const items = await (eda as any)[cls].getAll();
+					const ids = (items ?? [])
+						.map((o: any) => ({ o, net: canvasObjNet(o), id: primitiveIdOf(o) }))
+						.filter((e: any) => e.id && nets.has(e.net))
+						.map((e: any) => e.id);
+					if (ids.length) {
+						const res = await (eda as any)[cls].delete(ids);
+						if (res === false) retry = true;
+						else removed += ids.length;
+					}
+				} catch { retry = true; }
+			}
+			if (!retry) break;
+			if (round === 1) {
+				this.needsCanvasAudit = true;
+				console.warn('[RRouter] 批量清理残留图元失败，已标记画布核对');
+			} else {
+				await new Promise(r => setTimeout(r, 80));
+			}
 		}
 		return removed;
 	}
@@ -2504,34 +2596,32 @@ export class TopologicalRouter {
 		let removed = 0;
 		for (let round = 0; round < 2; round++) {
 			let batch = 0;
+			let didWork = false;
+			let failed = false;
 			const idsOfNet = (list: any[] | null | undefined): string[] => (list ?? [])
 				.map((it: any) => ({ net: canvasObjNet(it), id: primitiveIdOf(it) }))
 				.filter((e: any) => e.id && e.net === name)
 				.map((e: any) => e.id);
-			try {
-				const ids = idsOfNet(await eda.pcb_PrimitiveLine.getAll());
-				if (ids.length) {
-					await eda.pcb_PrimitiveLine.delete(ids);
-					batch += ids.length;
-				}
-			} catch { /* ignore */ }
-			try {
-				const ids = idsOfNet(await eda.pcb_PrimitiveArc.getAll());
-				if (ids.length) {
-					await eda.pcb_PrimitiveArc.delete(ids);
-					batch += ids.length;
-				}
-			} catch { /* ignore */ }
-			try {
-				const ids = idsOfNet(await eda.pcb_PrimitiveVia.getAll());
-				if (ids.length) {
-					await eda.pcb_PrimitiveVia.delete(ids);
-					batch += ids.length;
-				}
-			} catch { /* ignore */ }
+			const sweep = async (
+				cls: 'pcb_PrimitiveLine' | 'pcb_PrimitiveArc' | 'pcb_PrimitiveVia',
+			): Promise<void> => {
+				try {
+					const ids = idsOfNet(await eda[cls].getAll());
+					if (!ids.length) return;
+					didWork = true;
+					const res = await eda[cls].delete(ids);
+					if (res === false) failed = true;
+					else batch += ids.length;
+				} catch { failed = true; }
+			};
+			await sweep('pcb_PrimitiveLine');
+			await sweep('pcb_PrimitiveArc');
+			await sweep('pcb_PrimitiveVia');
 			removed += batch;
-			if (batch === 0) break;
-			await new Promise(r => setTimeout(r, 150));
+			if (failed) this.needsCanvasAudit = true;
+			// 删除失败或有删除动作：等画布应用后重扫一轮兜底（浏览器版偶发只删一部分）
+			if (!failed && !didWork) break;
+			if (round === 0) await new Promise(r => setTimeout(r, failed ? 150 : 40));
 		}
 		return removed;
 	}
@@ -2562,9 +2652,19 @@ export class TopologicalRouter {
 		} finally {
 			if (gid) {
 				try {
-					if (ok) await docApi.commitCommandGroup(gid);
-					else await docApi.rollbackCommandGroup(gid);
+					if (ok) {
+						const committed = await docApi.commitCommandGroup(gid);
+						// 浏览器版/部分版本提交失败返回 false：命令组未生效，画布与
+						// 预期不一致 → 标记收尾核对兜底（2026-12-27 浏览器慢写排查）
+						if (committed === false) {
+							this.needsCanvasAudit = true;
+							console.warn(`[RRouter] 命令组提交返回 false (${label})，已标记画布核对`);
+						}
+					} else {
+						await docApi.rollbackCommandGroup(gid);
+					}
 				} catch (err) {
+					if (ok) this.needsCanvasAudit = true;
 					console.warn(`[RRouter] 命令组${ok ? '提交' : '回滚'}失败 (${label}):`, err);
 				}
 			}
@@ -2613,13 +2713,19 @@ export class TopologicalRouter {
 		// 并发插入：EDA 的 create 是逐次跨进程调用（实测单次 ~14ms，100 条串行
 		// 1.45s、并发 100 条 0.33s，约 4.4×）。没有批量 create API，所以按固定
 		// 并发窗口并发发 create，同时保持「先过孔后走线」的先后约束。
-		const CONCURRENCY = 32;
+		// 浏览器版降到 4 并发 + 每槽让出事件循环：2026-12-27 实测桌面端 32 并发
+		// 没问题，但浏览器 EDA 的 create 走 JS 管线，32 并发会排队积压，删除/重建
+		// 来不及应用导致旧导线残留叠画（Edge 10min、Chrome 再跑 1m38s 有 13 DRC）。
+		const browser = isBrowserRuntime();
+		const CONCURRENCY = browser ? 4 : 32;
 		const runPool = async <T>(items: T[], worker: (it: T, idx: number) => Promise<void>): Promise<void> => {
 			let next = 0;
 			const lanes = Array.from({ length: Math.min(CONCURRENCY, items.length) }, async () => {
 				while (next < items.length) {
 					const idx = next++;
 					await worker(items[idx], idx);
+					// 浏览器版：每个创建动作后让出一次宏任务，给画布应用/重绘留时间
+					if (browser) await breathe();
 				}
 			});
 			await Promise.all(lanes);
@@ -2627,7 +2733,7 @@ export class TopologicalRouter {
 		const _cT = Date.now();
 
 		// 先建过孔再建走线：EDA 不会把已存在的走线自动连接到后创建的过孔
-		await Promise.all(vias.map(async (via) => {
+		await runPool(vias, async (via) => {
 			try {
 				const created = await retryCreate(() => eda.pcb_PrimitiveVia.create(via.net, via.x, via.y, via.hole, via.dia));
 				const id = primitiveIdOf(created);
@@ -2635,7 +2741,7 @@ export class TopologicalRouter {
 			} catch (err) {
 				console.warn(`[RRouter] 创建过孔失败 (${via.net}):`, err);
 			}
-		}));
+		});
 
 		let written = 0;
 		// 预计算写入动作：按融合后的顺序生成线段/圆弧（起点按规划折点连续，
