@@ -173,6 +173,7 @@
 		border-color: rgba(79, 124, 255, 0.30);
 	}
 	.stat.rate.fly b { color: var(--accent); }
+	.stat.drc.bad b { color: var(--danger); }
 	.stat.rate.fly .rate-bar i { background: linear-gradient(90deg, var(--accent), var(--accent2)); }
 	.rate-bar {
 		height: 2px; border-radius: 999px; background: var(--track);
@@ -255,9 +256,9 @@
 			<span id="flyRateSub">0/0</span>
 			<div class="rate-bar"><i id="flyRateFill"></i></div>
 		</div>
-		<div class="stat"><b id="routed">0</b><span>已布</span></div>
+		<div class="stat drc" data-tip-zh="EDA DRC 违规总数（布线完成后检查；— 表示尚未检查）" data-tip-en="Total EDA DRC violations (checked after routing; — = not checked yet)"><b id="drc">—</b><span>DRC</span></div>
 		<div class="stat"><b id="failed">0</b><span>失败</span></div>
-		<div class="stat"><b id="segments">0</b><span>段</span></div>
+		<div class="stat" data-tip-zh="已写入画布的导线图元数（直线与圆弧各计 1 段，不含过孔）" data-tip-en="Track primitives written to the canvas (each line or arc counts as one; vias excluded)"><b id="segments">0</b><span>段</span></div>
 		<div class="stat"><b id="vias">0</b><span>过孔</span></div>
 	</div>
 
@@ -347,7 +348,11 @@
 			$('flyRate').textContent = flyRate + '%';
 			$('flyRateSub').textContent = padsRouted + '/' + padsTotal;
 			$('flyRateFill').style.width = flyRate + '%';
-			$('routed').textContent = String(routed);
+			var drcRaw = stats.drcViolations;
+			var hasDrc = drcRaw !== null && drcRaw !== undefined && drcRaw !== '' && isFinite(Number(drcRaw));
+			$('drc').textContent = hasDrc ? String(Number(drcRaw)) : '—';
+			var drcCard = $('drc').parentNode;
+			if (drcCard && drcCard.classList) drcCard.classList.toggle('bad', hasDrc && Number(drcRaw) > 0);
 			$('failed').textContent = String(stats.failedNets || 0);
 			$('segments').textContent = String(stats.segments || 0);
 			$('vias').textContent = String(stats.vias || 0);

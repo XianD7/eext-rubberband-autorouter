@@ -137,6 +137,8 @@ export interface RouteStats {
 	routedPads: number;
 	segments: number;
 	vias: number;
+	/** EDA DRC 违规总数（完成后检查；null/undefined = 尚未检查或检查失败） */
+	drcViolations?: number | null;
 	elapsedMs: number;
 }
 

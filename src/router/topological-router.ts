@@ -13,7 +13,7 @@ import {
 	RBObstacle,
 	buildPolylineObstacle, buildPolygonObstacle,
 } from './rubberband-engine';
-import { DRCRules, fetchDRCRules, applyRouterOptionsToDRC, traceWidthForNet, maxTraceWidth } from './drc-rules';
+import { DRCRules, fetchDRCRules, applyRouterOptionsToDRC, traceWidthForNet, maxTraceWidth, countDrcViolations } from './drc-rules';
 import {
 	Pt, WbRunState, WritebackApi, TightenWriteback, SerialQueue, splitRunByWidth,
 	RepresentedSet, isRepresentedExactly, lineEndpointsUsable, formatTightenReport, startWorkerSession,
@@ -194,6 +194,8 @@ export class TopologicalRouter {
 	/** 每网络焊盘级飞线进度（total = 参与布线焊盘数，routed = 已消除全部飞线） */
 	private netPadStats = new Map<string, { total: number; routed: number }>();
 	private totalPads = 0;
+	/** 最近一次 EDA DRC 检查的违规总数（null = 尚未检查/检查失败） */
+	private drcViolations: number | null = null;
 
 	/**
 	 * 主线程写入调度器（差量合并 + 限速）：引擎在 worker 里只管输出，
@@ -1305,6 +1307,7 @@ export class TopologicalRouter {
 			this.failedNames.clear();
 			this.netPadStats.clear();
 			this.totalPads = 0;
+			this.drcViolations = null;
 			this.padShapeCache.clear();
 			// 2026-12-27：同一 facade/router 重跑时残留的签名会让 flushLive / 收尾增量
 			// 误判「画布已是新几何」而跳过写入（几何相同 → 画布被删后不再写回）。
@@ -1456,6 +1459,7 @@ export class TopologicalRouter {
 				if (!this.shouldCancel) {
 					try {
 						const drcRes = await eda.pcb_Drc.check(true, false, true);
+						this.drcViolations = countDrcViolations(drcRes);
 						const connErrNets = new Set<string>();
 						const walk = (node: any): void => {
 							if (!node) return;
@@ -1761,6 +1765,17 @@ export class TopologicalRouter {
 					}
 				} catch (err) {
 					this.onLog?.('委托内置路由器失败：' + (err instanceof Error ? err.message : String(err)), 'error');
+				}
+			}
+
+			// DRC 终检：进度窗「DRC」格显示最终违规总数（完成/混合委托后画布已定型）
+			if (!this.shouldCancel) {
+				this.onProgress?.({ stage: '检查 DRC', percentage: 99, message: '正在进行 DRC 检查...' });
+				try {
+					const drcTree = await eda.pcb_Drc.check(true, false, true);
+					this.drcViolations = countDrcViolations(drcTree);
+				} catch {
+					this.drcViolations = null;   // 检查失败不阻断完成上报
 				}
 			}
 
@@ -2538,6 +2553,7 @@ export class TopologicalRouter {
 			routedPads,
 			segments,
 			vias,
+			drcViolations: this.drcViolations,
 			elapsedMs: Date.now() - this.startedAt,
 		};
 	}

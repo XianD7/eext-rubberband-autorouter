@@ -288,6 +288,27 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 	}
 }
 
+/**
+ * 统计 EDA `pcb_Drc.check(..., true)` 返回结果树里的违规条目数（叶子节点）。
+ * 结果树可能因客户端版本不同而嵌套 `list/children/items/errors/data`；
+ * 分组节点无明细数组时退回其 `count/total` 声明数。
+ */
+export function countDrcViolations(result: unknown): number {
+	const visit = (node: any): number => {
+		if (!node) return 0;
+		if (Array.isArray(node)) return node.reduce((s: number, x: unknown) => s + visit(x), 0);
+		if (typeof node !== 'object') return 0;
+		for (const k of ['list', 'children', 'items', 'errors', 'data']) {
+			if (Array.isArray(node[k])) return visit(node[k]);
+		}
+		const declared = Number(node.count ?? node.total);
+		if (Number.isFinite(declared) && declared > 0) return declared;
+		// 叶子节点 = 单条违规
+		return Object.keys(node).length ? 1 : 0;
+	};
+	return visit(result);
+}
+
 /** 把用户在参数弹窗里的设置叠加到 DRC 规则上 */
 export function applyRouterOptionsToDRC(drc: DRCRules, options: RouterUiOptions): DRCRules {
 	const extra = options.extraClearanceMil;

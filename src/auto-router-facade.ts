@@ -158,7 +158,7 @@ export class AutoRouterFacade {
 			this.logger.warn('布线已停止');
 			this.bridge.send(PROGRESS_ID, {
 				type: 'done',
-				summary: { totalNets: 0, routedNets: 0, failedNets: 0, totalPads: 0, routedPads: 0, segments: 0, vias: 0, elapsedMs: 0, cancelled: true, failed: [] },
+				summary: { totalNets: 0, routedNets: 0, failedNets: 0, totalPads: 0, routedPads: 0, segments: 0, vias: 0, drcViolations: null, elapsedMs: 0, cancelled: true, failed: [] },
 			});
 			this.busy = false;
 			return;
@@ -277,6 +277,7 @@ export class AutoRouterFacade {
 			routedPads: 0,
 			segments: 0,
 			vias: 0,
+			drcViolations: null,
 			elapsedMs: 0,
 		};
 	}
