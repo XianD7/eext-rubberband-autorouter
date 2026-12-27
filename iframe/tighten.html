@@ -84,11 +84,10 @@
 		white-space: normal; word-break: break-word;
 		max-height: 4.05em; overflow: hidden;
 	}
-	.stats { display: flex; flex-wrap: wrap; gap: 2px 8px; font-size: 10.5px; font-weight: 400; color: var(--muted); padding: 0 1px; }
+	.stats { display: flex; flex-wrap: nowrap; gap: 8px; font-size: 10.5px; font-weight: 400; color: var(--muted); padding: 0 1px; white-space: nowrap; overflow: hidden; }
 	.stats b { font-weight: 400; }
 	.stats b { color: var(--text); font-variant-numeric: tabular-nums; }
-	.foot { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: auto; }
-	.foot .hint { flex: 1 1 100%; font-size: 10px; line-height: 1.3; color: var(--faint); }
+	.foot { display: flex; align-items: center; margin-top: auto; }
 	button {
 		font: inherit; font-size: 11.5px; font-weight: 400; width: 100%;
 		padding: 5px 10px; border-radius: 7px; cursor: pointer;
@@ -105,7 +104,7 @@
 <div class="app">
 	<div class="top">
 		<div class="pulse" id="pulse"></div>
-		<h1>拉紧已有布线</h1>
+		<h1>拉紧布线</h1>
 		<div class="timer" id="timer">0.0s</div>
 	</div>
 
@@ -115,17 +114,16 @@
 			<div class="stage" id="stage">准备中</div>
 		</div>
 		<div class="bar"><div class="fill" id="fill"></div></div>
-		<div class="msg" id="msg">正在读取画布与 DRC 规则...</div>
+		<div class="msg" id="msg">读取画布中...</div>
 	</div>
 
 	<div class="stats">
-		<span>已处理 <b id="done">0</b>/<b id="total">0</b> 段</span>
-		<span>改善 <b id="changed">0</b> 段 · <b id="saved">0</b> mil</span>
-		<span>入库 <b id="adopted">0</b> 段</span>
+		<span>已处理 <b id="done">0</b>/<b id="total">0</b></span>
+		<span>采纳 <b id="adopted">0</b></span>
+		<span><b id="saved">0</b> mil</span>
 	</div>
 
 	<div class="foot">
-		<div class="hint" id="hint">关闭窗口即停止，已写入部分保留</div>
 		<button class="primary" id="closeBtn">停止</button>
 	</div>
 </div>
@@ -142,10 +140,8 @@
 			msg: document.getElementById('msg'),
 			done: document.getElementById('done'),
 			total: document.getElementById('total'),
-			changed: document.getElementById('changed'),
 			saved: document.getElementById('saved'),
 			adopted: document.getElementById('adopted'),
-			hint: document.getElementById('hint'),
 			closeBtn: document.getElementById('closeBtn'),
 		};
 
@@ -174,7 +170,6 @@
 				if (data.message) els.msg.textContent = data.message;
 				if (typeof data.done === 'number') els.done.textContent = data.done;
 				if (typeof data.total === 'number' && data.total) els.total.textContent = data.total;
-				if (typeof data.changed === 'number') els.changed.textContent = data.changed;
 				if (typeof data.savedMil === 'number') els.saved.textContent = Math.round(data.savedMil);
 				if (typeof data.adopted === 'number') els.adopted.textContent = data.adopted;
 			} else if (data.type === 'done') {
@@ -185,7 +180,6 @@
 					els.stage.textContent = '已中止';
 					els.msg.textContent = String(data.message || '拉紧因回写失败已中止');
 					els.msg.title = els.msg.textContent;
-					els.hint.textContent = '已写入的保留，失败段已恢复原走线；可以关闭窗口';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -195,9 +189,10 @@
 					// 用户停止：不能显示成「完成」；有差异时文案里带坐标（宿主的 message 已如实写明）
 					els.pulse.classList.add(data.issues ? 'error' : 'done');
 					els.stage.textContent = data.issues ? '已停止（有差异）' : '已停止';
-					els.msg.textContent = String(data.message || '拉紧已停止，已写入的保留');
-					els.msg.title = els.msg.textContent;
-					els.hint.textContent = data.issues ? '已写入的保留；请按坐标检查走线；可关闭窗口' : '已写入的保留；可关闭窗口';
+					els.msg.title = String(data.message || '');
+					els.msg.textContent = data.issues
+						? String(data.message || '拉紧已停止')
+						: '已停止：已处理 ' + (data.done || els.done.textContent) + '/' + (data.total || els.total.textContent) + ' 段';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -210,7 +205,6 @@
 					els.stage.textContent = '完成（有差异）';
 					els.msg.textContent = String(data.message || '拉紧完成，但画布与模型不一致');
 					els.msg.title = els.msg.textContent;
-					els.hint.textContent = '请按提示坐标检查走线；可以关闭窗口';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -219,8 +213,8 @@
 				els.pulse.classList.add('done');
 				setPercent(100);
 				els.stage.textContent = '完成';
-				els.msg.textContent = '拉紧完成：' + (data.changed || 0) + '/' + (data.total || 0) + ' 段有改善，共省 ' + Math.round(data.savedMil || 0) + 'mil，用时 ' + ((Date.now() - startedAt) / 1000).toFixed(1) + 's';
-				els.hint.textContent = '可以关闭窗口';
+				els.msg.textContent = '完成：' + (data.changed || 0) + '/' + (data.total || 0) + ' 段，省 ' + Math.round(data.savedMil || 0) + ' mil';
+				els.msg.title = els.msg.textContent;
 				els.closeBtn.textContent = '关闭';
 				els.closeBtn.classList.remove('primary');
 				els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -229,7 +223,7 @@
 				els.pulse.classList.add('error');
 				els.stage.textContent = '失败';
 				els.msg.textContent = String(data.message || '拉紧失败');
-				els.hint.textContent = '可以关闭窗口';
+				els.msg.title = els.msg.textContent;
 				els.closeBtn.textContent = '关闭';
 				els.closeBtn.onclick = function () { send({ type: 'close' }); };
 			} else if (data.type === 'begin') {
