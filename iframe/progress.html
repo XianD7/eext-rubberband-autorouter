@@ -121,7 +121,9 @@
 	}
 	.stage {
 		font-size: 11px; font-weight: 400; color: var(--muted);
-		flex: 1 1 0; min-width: 0; text-align: right;
+		/* 不要 flex-grow：否则它会吃掉剩余空间，让 margin-left:auto 的内核胶囊
+		   没有可推的空间而变成左对齐（用户反馈）。 */
+		flex: 0 1 auto; min-width: 0; text-align: right;
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
 	/* 求解内核常驻状态（不被运行日志滚动/清理影响） */
@@ -323,6 +325,7 @@
 		var timerHandle = null;
 		var logCount = 0;
 		var finished = false;
+		var begun = false;
 		var responded = false;
 
 		function $(id) { return document.getElementById(id); }
@@ -537,6 +540,8 @@
 
 			switch (data.type) {
 				case 'begin':
+					begun = true;
+					if (handshake) { clearInterval(handshake); handshake = null; }
 					if (data.lang === 'zh' || data.lang === 'en') { uiLang = data.lang; applyTips(); }
 					setSolverChip('pending');
 					if (data.version) $('version').textContent = 'v' + data.version;
@@ -596,7 +601,7 @@
 		applyTips();
 		var tries = 0;
 		var handshake = setInterval(function () {
-			if (finished || tries++ > 12) { clearInterval(handshake); return; }
+			if (begun || finished || tries++ > 12) { clearInterval(handshake); return; }
 			ready();
 		}, 250);
 		ready();

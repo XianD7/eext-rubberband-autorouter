@@ -69,6 +69,9 @@ export class DialogBridge {
 	private sources = new Map<DialogName, any>();
 	private queues = new Map<DialogName, Array<Record<string, unknown>>>();
 	private opened = new Set<DialogName>();
+	/** 已触发过 onReady 的弹窗：iframe 会重复 postMessage ready（握手重试），
+	 *  不能每次都重发 begin —— 否则把已推送的进度/日志重置回「准备中」。 */
+	private readySeen = new Set<DialogName>();
 
 	install(): void {
 		if (this.installed) return;
@@ -84,8 +87,13 @@ export class DialogBridge {
 
 			if (data.type === 'ready') {
 				if (event.source) this.sources.set(dialog, event.source);
+				// 先 onReady 发 begin，再 flush 队列里先到的进度/日志：反过来会被
+				// begin 把阶段重置回「准备中」，规划阶段长时间无新进度时一直停在那。
+				if (!this.readySeen.has(dialog)) {
+					this.readySeen.add(dialog);
+					this.handlers.get(dialog)?.onReady?.(msg => this.send(dialog, msg));
+				}
 				this.flush(dialog);
-				this.handlers.get(dialog)?.onReady?.(msg => this.send(dialog, msg));
 				return;
 			}
 			this.handlers.get(dialog)?.onMessage?.(data);
@@ -115,6 +123,7 @@ export class DialogBridge {
 		this.handlers.set(name, handler);
 		this.queues.set(name, []);
 		this.sources.delete(name);
+		this.readySeen.delete(name);
 
 		const id = DIALOG_ID_PREFIX + name;
 		const ok = await iframe.openIFrame(url, width, height, id, {
@@ -161,6 +170,7 @@ export class DialogBridge {
 		this.queues.delete(name);
 		this.sources.delete(name);
 		this.opened.delete(name);
+		this.readySeen.delete(name);
 	}
 
 	async focus(name: DialogName): Promise<boolean> {
@@ -186,6 +196,7 @@ export class DialogBridge {
 		this.queues.delete(name);
 		this.sources.delete(name);
 		this.opened.delete(name);
+		this.readySeen.delete(name);
 	}
 
 	private flush(name: DialogName): void {
