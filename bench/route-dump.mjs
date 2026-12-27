@@ -183,12 +183,23 @@ const dumpVersion = wrapped.structVersion ?? 1;
 if (dumpVersion !== STRUCT_VERSION) console.error(`WARNING: dump structVersion ${dumpVersion} != current ${STRUCT_VERSION} (scripts/struct-version.mjs); results may be meaningless — re-dump the board`);
 
 const built = await esbuild.build({
-	entryPoints: [path.join(ROOT, 'src/router/planning-engine.ts')],
+	stdin: {
+		contents: `export * from './src/router/planning-engine.ts';
+export { initOfflineWasm } from './src/router/offline-wasm.ts';`,
+		resolveDir: ROOT, loader: 'ts', sourcefile: 'route-dump-entry.ts',
+	},
 	bundle: true, format: 'esm', write: false, platform: 'neutral', logLevel: 'error',
 });
 const bundleCode = built.outputFiles[0].text;
+const wasmBytes = fs.readFileSync(path.join(ROOT, 'wasm', 'rb-solver.wasm'));
 let fresh = 0;
-const loadFresh = () => import('data:text/javascript;base64,' + Buffer.from(bundleCode + `\n//# route-dump-instance ${++fresh}\n`).toString('base64'));
+const loadFresh = async () => {
+	const mod = await import('data:text/javascript;base64,' + Buffer.from(bundleCode + `
+//# route-dump-instance ${++fresh}
+`).toString('base64'));
+	if (!(await mod.initOfflineWasm(new Uint8Array(wasmBytes)))) throw new Error('WASM 内核加载失败（wasm/rb-solver.wasm）');
+	return mod;
+};
 
 function buildInput() {
 	const input = clone(input0);

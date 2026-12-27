@@ -1,5 +1,5 @@
 /**
- * tighten-job - 「拉紧已有布线」任务主循环（Worker 与主线程回退共用）
+ * tighten-job - 「拉紧已有布线」任务主循环（Worker 内运行）
  *
  * 流程：
  *  1. 建精确世界（tighten-core）：焊盘真实形状 + 钻孔、过孔、只读走线（各自线宽）、
@@ -20,9 +20,11 @@ import {
 	TightenWorld, WorldItem, RunEnv, FixedPt, Shape, Pt,
 	padItems, viaItems, trackItems, staticItems, slackOfPrimsVsItems, validatePrims,
 	normalizeChain, mergeChain, chainLength, chainMaxGap, cornerStats, locateOnChain,
-	chainShapeMin, splitAtFixed, tightenChain, tightenCandidate, primStart, primEnd,
+	chainShapeMin, splitAtFixed, primStart, primEnd,
 	primProject, shapeDist, shapeCenter, chainBBox,
 } from './tighten-core';
+import type { TightenResult } from './tighten-core';
+import { getTightenWasm, WasmTightenCore } from './wasm-tighten';
 
 // ─────────────────────────────────────────────
 // 消息契约
@@ -57,6 +59,7 @@ export type TightenKind = 'taut' | 'smooth' | 'solve' | null;
 
 export type TightenJobEvent =
 	| { type: 'tightenRun'; id: number; net: string; prims: RenderedPrim[] | null; oldLen: number; newLen: number; kind: TightenKind }
+	| { type: 'viaMove'; net: string; oldX: number; oldY: number; x: number; y: number; dia: number; hole: number }
 	| { type: 'netRewrite'; net: string; prims: RenderedPrim[]; oldLen: number; newLen: number }
 	| {
 		type: 'tightenDone'; total: number; adopted: number; saved: number; rounded: number; solved: number;
@@ -75,6 +78,13 @@ const SOLVE_MAX_ATTEMPTS = 300;
 const SOLVE_MIN_GAIN = 2;
 /** 阶段 2 触发：子段比直连至少长这么多 */
 const SOLVE_MIN_DETOUR = 5;
+/** 阶段 1.5（过孔位置优化）总预算与单孔候选上限 */
+const VIA_BUDGET_MS = 12_000;
+const VIA_CAND_MAX = 8;
+/** 过孔移动至少为两条相邻段合计缩短这么多才采纳 */
+const VIA_MIN_GAIN = 1;
+/** 过孔落点额外间距余量（在精确世界 DRC 口径之上再留回写误差/读回取整） */
+const VIA_PLACE_EXTRA = 1.5;
 
 /** isStatic：锚点来自本网静态铜（baseWorld 里的同网铺铜/填充/走线骨架），整网重布无法保证保住它 */
 interface PadAnchor { shape: Shape; need: number; isStatic?: boolean }
@@ -179,6 +189,56 @@ export async function runTightenJob(
 	// ── 固定点 / 连通锚点（按原始几何） ──
 	for (const r of runs) computeFixed(r, world, runsByNet, tracks, drc);
 
+	// ── WASM 拉紧内核：载入完整世界（同时给每组拍 orig 快照） ──
+	// 拉紧内核固定 WASM（rb_tw_*），没有 TS 回退实现：未初始化 / 载入失败直接报错。
+	const wasmCore0 = getTightenWasm();
+	if (!wasmCore0) {
+		throw new Error('[RRouter] [tighten] WASM 拉紧内核未初始化（禁止回退 TS，检查 init-wasm 握手）');
+	}
+	const wasmCore: WasmTightenCore = wasmCore0;
+	try {
+		wasmCore.loadWorld(world.items.filter((it): it is WorldItem => !!it));
+	} catch (err) {
+		throw new Error('[RRouter] [tighten] WASM 世界载入失败：' + (err instanceof Error ? err.message : String(err)));
+	}
+	const runMeta = (r: JobRun, selfGroup = `run:${r.id}`) => ({
+		net: r.net, layer: r.layer, width: r.width, selfGroup, cacheKey: r.id,
+	});
+	const doTightenChain = (
+		r: JobRun, env: RunEnv, prims: RenderedPrim[], fixed: FixedPt[],
+		opts: { taut?: boolean; candidate?: boolean },
+	): TightenResult | null => {
+		try {
+			const res = wasmCore.tightenChain(
+				runMeta(r), prims, fixed,
+				{ taut: opts.taut !== false, candidate: opts.candidate },
+				r.orig,
+			);
+			if (!res) return null;
+			return { prims: res.prims, taut: res.taut };
+		} catch (err) {
+			console.warn('[RRouter] [tighten] WASM tightenChain 异常，本次不采纳:', err);
+			return null;
+		}
+	};
+	const doTightenCandidate = (
+		r: JobRun, env: RunEnv, cand: RenderedPrim[], fixed: FixedPt[],
+		netRuns?: JobRun[],
+	): RenderedPrim[] | null => {
+		// 阶段 1/2：单 run（r.orig）；整网重布：同网多 run 合并 orig 一起排除（同网条目在 WASM 内按 netId 排除）
+		const withNet = netRuns && netRuns.length > 1;
+		const meta = withNet
+			? { ...runMeta(r), selfGroup: `net:${r.net}`, cacheKey: -1 }
+			: runMeta(r);
+		const orig = withNet ? netRuns.flatMap(q => q.orig) : r.orig;
+		try {
+			return wasmCore.tightenCandidate(meta, cand, fixed, orig);
+		} catch (err) {
+			console.warn('[RRouter] [tighten] WASM tightenCandidate 异常，本次不采纳:', err);
+			return null;
+		}
+	};
+
 	// ── 原始余量（懒） ──
 	const origSlack = (r: JobRun, group: string): number => {
 		const hit = r.slackCache.get(group);
@@ -217,6 +277,11 @@ export async function runTightenJob(
 	const adoptPrims = (r: JobRun, prims: RenderedPrim[]): void => {
 		world.removeGroup(`run:${r.id}`);
 		trackItems(world, prims, r.width, r.net, r.layer, `run:${r.id}`, drc);
+		try {
+			wasmCore.replaceGroup(`run:${r.id}`, world.groupItems(`run:${r.id}`));
+		} catch (err) {
+			console.warn('[RRouter] [tighten] WASM replaceGroup 异常:', err);
+		}
 		r.cur = prims;
 		if (engine) {
 			try {
@@ -273,12 +338,12 @@ export async function runTightenJob(
 		let changed: RenderedPrim[] | null = null;
 		try {
 			// 阶梯：拉紧 + 圆角 → 原样 + 圆角
-			const t = tightenChain(env, r.cur, fixed, { taut: !r.loop });
+			const t = doTightenChain(r, env, r.cur, fixed, { taut: !r.loop });
 			if (t && acceptable(r, env, t.prims, 0)) {
 				changed = t.prims;
 				r.kind = t.taut ? 'taut' : 'smooth';
 			} else if (t && t.taut) {
-				const s = tightenChain(env, r.cur, fixed, { taut: false });
+				const s = doTightenChain(r, env, r.cur, fixed, { taut: false });
 				if (s && acceptable(r, env, s.prims, 0)) { changed = s.prims; r.kind = 'smooth'; }
 			}
 			if (changed) {
@@ -286,7 +351,7 @@ export async function runTightenJob(
 				// 迭代到不动点：穿过焊盘的固定点是「链上离焊盘中心最近处」，圆角后会
 				// 移动一点，再拉一次还能再短一点——在本任务内收敛，避免下次拉紧时蠕动
 				for (let it = 0; it < 8; it++) {
-					const t2 = tightenChain(env, r.cur, fixed, { taut: !r.loop });
+					const t2 = doTightenChain(r, env, r.cur, fixed, { taut: !r.loop });
 					if (!t2 || !acceptable(r, env, t2.prims, 0)) break;
 					adoptPrims(r, t2.prims);
 					changed = t2.prims;
@@ -329,6 +394,193 @@ export async function runTightenJob(
 	};
 
 	await runPasses(dirty, MAX_PASSES, true);
+
+	// ── 阶段 1.5：过孔位置优化 ──
+	// 过孔是换层节点：两条不同层 run 在过孔处固定成段边界，只拉走线永远够不到「把过孔
+	// 挪到两条段直连线上」。恰好连接 2 条不同层 run 的过孔，枚举候选点（两端端点连线
+	// 上的采样点 / 法向偏移 / 原孔附近），精确世界校验落点净距后，用可视图把两侧重布，
+	// 两侧合计严格缩短才采纳，并同步改写画布过孔（viaMove 事件）。
+	const viaDirty = new Set<number>();
+	if (engine && !isCancelled()) {
+		const viaStart = Date.now();
+		const viaSpentStart = solveSpent;
+		const h2h = Number.isFinite(drc.holeToHoleMil) ? drc.holeToHoleMil : 12;
+		const viaClear = (vi: number, x: number, y: number): boolean => {
+			const v0 = vias[vi];
+			const viaR = Math.max(0, v0.dia / 2);
+			const viaHoleR = Math.max(0, (Number.isFinite(v0.hole) ? v0.hole : 12) / 2);
+			const reach = viaR + Math.max(drc.trackToTrackMil, drc.trackToPadMil) + VIA_PLACE_EXTRA + 40;
+			let ok = true;
+			world.query({ x0: x - reach, y0: y - reach, x1: x + reach, y1: y + reach }, it => {
+				if (!ok) return;
+				if (it.group === `via:${vi}`) return;
+				if (it.kind === 'via') {
+					if (it.shape.t !== 'disc') return;
+					const otherR = it.shape.rho;
+					const d = Math.hypot(x - it.shape.x, y - it.shape.y);
+					const sameNet = (it.net ?? '') === (v0.net ?? '');
+					if (sameNet) {
+						// 同网：孔壁到孔壁 + 铜环不重叠
+						if (d < 2 * viaHoleR + h2h + 0.2 || d < viaR + otherR + 0.5) ok = false;
+					} else {
+						const need = viaR + otherR + Math.max(drc.trackToTrackMil, drc.trackToPadMil) + VIA_PLACE_EXTRA;
+						if (d < need) ok = false;
+					}
+					return;
+				}
+				if (it.kind === 'hole') {
+					// 钻孔到钻孔（与焊盘通孔/过孔的孔壁）始终受限
+					const sd = shapeDist(it.shape, x, y);
+					const rho = it.shape.t === 'disc' ? it.shape.rho : 0;
+					if (sd - viaHoleR < h2h + 0.2 || (it.shape.t === 'disc' && Math.hypot(x - it.shape.x, y - it.shape.y) < viaHoleR + rho + h2h + 0.2)) ok = false;
+					return;
+				}
+				// 同网铜皮：允许搭接（过孔本来就是本网节点）
+				if (it.net !== undefined && it.net === v0.net) return;
+				// 过孔全层通吃：不分层，所有异网铜皮/静态障碍都要求铜到铜净距
+				const R0 = Math.max(it.R0, drc.trackToPadMil);
+				if (shapeDist(it.shape, x, y) - viaR < R0 + VIA_PLACE_EXTRA) ok = false;
+			});
+			return ok;
+		};
+		for (let vi = 0; vi < vias.length && !isCancelled(); vi++) {
+			if (Date.now() - viaStart > VIA_BUDGET_MS) break;
+			const v = vias[vi];
+			const net = v.net || '';
+			if (!net || !Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+			// 收集恰好以本过孔为端点的两条不同层 run
+			const incident: Array<{ r: JobRun; viaAtStart: boolean; other: Pt }> = [];
+			for (const r of runs) {
+				if (r.net !== net || r.loop || !r.cur.length) continue;
+				const atA = Math.hypot(r.a.x - v.x, r.a.y - v.y) <= 0.8;
+				const atB = Math.hypot(r.b.x - v.x, r.b.y - v.y) <= 0.8;
+				if (!atA && !atB) continue;
+				if (atA && atB) { incident.length = 0; break; }
+				incident.push({ r, viaAtStart: atA, other: atA ? r.b : r.a });
+				if (incident.length > 2) break;
+			}
+			if (incident.length !== 2) continue;
+			const [side1, side2] = incident;
+			if (side1.r.layer === side2.r.layer) continue;
+			// 另一侧端点也是过孔的串接孔暂不动（避免两孔互相追逐）
+			const endVia = (pt: Pt): boolean => {
+				for (let wi = 0; wi < vias.length; wi++) {
+					if (wi === vi) continue;
+					const w = vias[wi];
+					if (w.net === net && Math.hypot(w.x - pt.x, w.y - pt.y) <= 0.8) return true;
+				}
+				return false;
+			};
+			if (endVia(side1.other) || endVia(side2.other)) continue;
+
+			const oldX = v.x, oldY = v.y;
+			const o1 = side1.other, o2 = side2.other;
+			const baseline = chainLength(side1.r.cur) + chainLength(side2.r.cur);
+			// 候选点：直连采样 + 法向偏移 + 原孔周围
+			const cands: Pt[] = [];
+			const addCand = (x: number, y: number): void => {
+				const sx = Math.round(x * 10) / 10, sy = Math.round(y * 10) / 10;
+				if (!Number.isFinite(sx) || !Number.isFinite(sy)) return;
+				if (Math.hypot(sx - oldX, sy - oldY) < 0.4) return;
+				if (cands.some(c => Math.hypot(c.x - sx, c.y - sy) < 0.4)) return;
+				cands.push({ x: sx, y: sy });
+			};
+			const dx = o2.x - o1.x, dy = o2.y - o1.y, L = Math.hypot(dx, dy);
+			for (let k = 1; k <= 9; k++) addCand(o1.x + dx * k / 10, o1.y + dy * k / 10);
+			if (L > 1) {
+				const nx = -dy / L, ny = dx / L;
+				for (const t of [0.25, 0.4, 0.5, 0.6, 0.75]) {
+					const px = o1.x + dx * t, py = o1.y + dy * t;
+					for (const off of [3, 6, 12, -3, -6, -12]) addCand(px + nx * off, py + ny * off);
+				}
+			}
+			for (const rad of [4, 8, 16]) {
+				for (let d = 0; d < 8; d++) {
+					const a = (Math.PI / 4) * d;
+					addCand(oldX + Math.cos(a) * rad, oldY + Math.sin(a) * rad);
+				}
+			}
+			const ideal = (c: Pt): number => Math.hypot(c.x - o1.x, c.y - o1.y) + Math.hypot(c.x - o2.x, c.y - o2.y);
+			const ordered = cands
+				.filter(c => viaClear(vi, c.x, c.y))
+				.sort((p, q) => ideal(p) - ideal(q))
+				.slice(0, VIA_CAND_MAX);
+			const sideRoute = async (side: { r: JobRun; viaAtStart: boolean; other: Pt }, at: Pt): Promise<RenderedPrim[] | null> => {
+				const r = side.r;
+				const start = side.viaAtStart ? at : side.other;
+				const end = side.viaAtStart ? side.other : at;
+				let raw: RenderedPrim[] | null = null;
+				const t0 = Date.now();
+				try { raw = await engine!.solveRunSegment(start, end, r.layer, r.net); } catch { raw = null; }
+				solveSpent += Date.now() - t0;
+				solveCount++;
+				if (!raw || !raw.length) return null;
+				const norm = mergeChain(normalizeChain(raw.map(p => ({ ...p, net: r.net, layer: r.layer })), start, end, r.net, r.layer));
+				if (!norm.length || chainMaxGap(norm) > 0.01) return null;
+				const ns = primStart(norm[0]), ne = primEnd(norm[norm.length - 1]);
+				if (Math.hypot(ns.x - start.x, ns.y - start.y) > 0.001 || Math.hypot(ne.x - end.x, ne.y - end.y) > 0.001) return null;
+				const tight = doTightenCandidate(r, envOf(r), norm, []);
+				if (!tight || !tight.length) return null;
+				const ts = primStart(tight[0]), te = primEnd(tight[tight.length - 1]);
+				if (Math.hypot(ts.x - start.x, ts.y - start.y) > 0.01 || Math.hypot(te.x - end.x, te.y - end.y) > 0.01) return null;
+				return tight;
+			};
+			let best: { at: Pt; p1: RenderedPrim[]; p2: RenderedPrim[]; len: number } | null = null;
+			for (const at of ordered) {
+				if (isCancelled() || Date.now() - viaStart > VIA_BUDGET_MS) break;
+				const p1 = await sideRoute(side1, at);
+				if (!p1) continue;
+				const p2 = await sideRoute(side2, at);
+				if (!p2) continue;
+				const len = chainLength(p1) + chainLength(p2);
+				if (len >= baseline - VIA_MIN_GAIN) continue;
+				if (!best || len < best.len) best = { at, p1, p2, len };
+				await maybeYield();
+			}
+			if (!best) continue;
+			// 采纳：先更新过孔（世界/WASM/引擎世界），再改两条 run 的端点与路径
+			const nv = { ...v, x: best.at.x, y: best.at.y };
+			const oldViaGroup = `via:${net}:${oldX},${oldY}`;
+			world.removeGroup(`via:${vi}`);
+			world.add({
+				group: `via:${vi}`, net: net || undefined, layer: undefined,
+				kind: 'via', R0: drc.trackToPadMil, shape: { t: 'disc', x: nv.x, y: nv.y, rho: Math.max(0, nv.dia / 2) },
+			});
+			try { wasmCore.replaceGroup(`via:${vi}`, world.groupItems(`via:${vi}`)); } catch (err) {
+				console.warn('[RRouter] [tighten] WASM 过孔组同步异常:', err);
+			}
+			v.x = nv.x; v.y = nv.y;
+			if (engine) {
+				try {
+					engine.removeWorldGroups([oldViaGroup]);
+					engine.addViaToWorld(v);
+				} catch { /* 引擎世界只影响候选质量 */ }
+			}
+			emit({ type: 'viaMove', net, oldX, oldY, x: nv.x, y: nv.y, dia: nv.dia, hole: v.hole });
+			const oldShape: Shape = { t: 'disc', x: oldX, y: oldY, rho: Math.max(0, v.dia / 2) };
+			const newShape: Shape = { t: 'disc', x: nv.x, y: nv.y, rho: Math.max(0, v.dia / 2) };
+			for (const side of [{ ...side1, prims: best.p1 }, { ...side2, prims: best.p2 }]) {
+				const r = side.r;
+				if (side.viaAtStart) r.a = { x: nv.x, y: nv.y }; else r.b = { x: nv.x, y: nv.y };
+				r.anchors = r.anchors.filter(an => !(
+					an.shape.t === 'disc' && Math.abs(an.shape.x - oldX) < 0.05 && Math.abs(an.shape.y - oldY) < 0.05 &&
+					Math.abs(an.shape.rho - Math.max(0, v.dia / 2)) < 0.05
+				));
+				const dmin = chainShapeMin(side.prims, newShape);
+				r.anchors.push({ shape: newShape, need: dmin >= 0 ? dmin : Math.max(dmin, -r.width / 2) });
+				adoptPrims(r, side.prims);
+				r.kind = 'solve';
+				markAround(r, side.prims, viaDirty);
+				report(r, side.prims);
+			}
+			await maybeYield();
+		}
+		// 过孔挪动后，相邻段/新路径再拉一轮收敛
+		if (viaDirty.size && !isCancelled()) await runPasses(viaDirty, 2, false);
+		if ((globalThis as any).__RB_TIGHTEN_DIAG__) {
+			console.warn('[RRouter] [tighten] via phase ms', Math.round(solveSpent - viaSpentStart), 'moved', viaDirty.size);
+		}
+	}
 	// 取消时补报未处理的段（进度计数）
 	for (const r of runs) if (!r.reported) report(r, null);
 
@@ -437,7 +689,7 @@ export async function runTightenJob(
 			if (!norm.length || chainMaxGap(norm) > 0.01) continue;
 			const ns = primStart(norm[0]), ne = primEnd(norm[norm.length - 1]);
 			if (Math.hypot(ns.x - s.x, ns.y - s.y) > 0.001 || Math.hypot(ne.x - e.x, ne.y - e.y) > 0.001) continue;
-			const cand = tightenCandidate(env, norm, []);
+			const cand = doTightenCandidate(r, env, norm, []);
 			if ((globalThis as any).__RB_TIGHTEN_DIAG__) {
 				console.warn('[RRouter] [tighten] solve', r.id, 'sub', len.toFixed(2), 'A*', chainLength(norm).toFixed(2), 'cand', cand ? chainLength(cand).toFixed(2) : null,
 					'rawValid', validatePrims(env, norm).ok);
@@ -449,7 +701,7 @@ export async function runTightenJob(
 		if (!changedAny) return null;
 		const joined = mergeChain(out.flat());
 		// 子段接缝（焊盘点）再圆角
-		const t = tightenChain(env, joined, fixed, { taut: false });
+		const t = doTightenChain(r, env, joined, fixed, { taut: false });
 		const best = t && acceptable(r, env, t.prims, SOLVE_MIN_GAIN) ? t.prims : joined;
 		return acceptable(r, env, best, SOLVE_MIN_GAIN) ? best : null;
 	}
@@ -500,7 +752,7 @@ export async function runTightenJob(
 		for (const ch of chains) {
 			const a = primStart(ch[0]), b = primEnd(ch[ch.length - 1]);
 			const norm = mergeChain(normalizeChain(ch, a, b, net, layer));
-			const c = tightenCandidate(env, norm, []);
+			const c = doTightenCandidate(rs[0], env, norm, [], rs);
 			if (!c) return null;
 			outPrims.push(...c);
 		}
@@ -524,6 +776,12 @@ export async function runTightenJob(
 			q.engineGroups = [];
 		}
 		trackItems(world, outPrims, width, net, layer, `net:${net}`, drc);
+		try {
+			for (const q of rs) wasmCore.replaceGroup(`run:${q.id}`, []);
+			wasmCore.replaceGroup(`net:${net}`, world.groupItems(`net:${net}`));
+		} catch (err) {
+			console.warn('[RRouter] [tighten] WASM 整网同步异常:', err);
+		}
 		try { engine.addRunToWorld(outPrims); } catch { /* ignore */ }
 		for (const q of rs) { q.cur = []; q.adopted = true; q.kind = 'solve'; q.rewritten = true; }
 		return { prims: outPrims, oldLen, newLen };

@@ -22,3 +22,6 @@ debug.log
 
 # MoonBit 构建目录（wasm/rb-solver.wasm 产物入库，_build 不入库）
 /wasm/_build/
+
+# MoonBit 自动生成的接口签名
+/wasm/src/solver/pkg.generated.mbti

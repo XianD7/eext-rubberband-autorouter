@@ -18,7 +18,7 @@ import {
 	Pt, WbRunState, WritebackApi, TightenWriteback, SerialQueue, splitRunByWidth,
 	RepresentedSet, isRepresentedExactly, lineEndpointsUsable, formatTightenReport, startWorkerSession,
 	widthOrDefault, mergeIssues,
-	CopperIssue, StaticCopper, arcFromChord, canvasArcToRendered, isNetPadEntry,
+	CopperIssue, StaticCopper, canvasArcToRendered, isNetPadEntry,
 } from './tighten-writeback';
 import {
 	PlanningEngine, PlanningInput, PlanningResult,
@@ -27,13 +27,11 @@ import {
 } from './planning-engine';
 import { createPlanningWorker } from './worker-source';
 import { parsePolygonPath } from './polygon-parse';
-import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './solver-config';
 import { setPathSolver } from './path-solver';
 import {
 	RouterUiOptions, RouteStats, RouteSummary, BoardInspection,
 } from '../types/router-params';
 import { RoutingProgress } from '../types';
-import { showSuccess, showWarning } from '../utils/toast';
 
 /** 拉紧：随消息发给 Worker 的「不属于任何 run 的带网络走线」 */
 interface TightenTrack { net: string; layer: number; width: number; prim: RenderedPrim }
@@ -44,6 +42,21 @@ interface TightenRunUnit extends WbRunState {
 	b: Pt;
 	/** 原图元 id（只用于判断哪些图元已归入 run；回写从不按 id 删） */
 	ids: string[];
+}
+
+/** 拉紧入口的可选参数：J/H 委托布线后只对已布网络做「读取 → 拉紧 → 回写」 */
+interface TightenOptions {
+	/** 只拉紧这些网络；未列出的网保持画布原样并作为静态障碍 */
+	onlyNets?: Set<string>;
+	/** 保留常驻 Worker（route() 内后处理复用已有握手实例，完成后可继续重跑） */
+	keepWorker?: boolean;
+	/** 不清空已有的取消信号（嵌套在 route() 内时用户可能已经点过停止） */
+	preserveCancel?: boolean;
+	/** 复用 route() 已读取的焊盘，避免重复 collectPads（EDA API 逐网读取很慢） */
+	padMap?: Map<string, EnginePad[]>;
+	allPads?: EnginePad[];
+	/** 嵌套在 route() 后处理里：把拉紧进度 0..100 映射到 90..100，避免进度条从 88% 跳回 5% */
+	nestedProgress?: boolean;
 }
 
 export type ProgressCallback = (progress: RoutingProgress) => void;
@@ -64,7 +77,7 @@ interface PrimIdRecord {
  * EDA 的文件 API：eda.sys_FileSystem.getExtensionFile 读扩展安装目录下的文件。
  *
  * @param relativePath 相对扩展安装目录的路径，如 'dist/rb-solver.wasm'
- * @returns 字节；读不到时返回 null（调用方回退 TS 求解器）
+ * @returns 字节；读不到时返回 null（调用方直接中止，无 TS 回退）
  */
 async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array | null> {
 	const fs = (eda as any)?.sys_FileSystem;
@@ -94,9 +107,6 @@ async function readExtensionFileBytes(relativePath: string): Promise<Uint8Array 
 	return null;
 }
 
-/** 开关为 ts 时的 console 提示只打一次（plan/tighten 各建一个 Worker，会调两次 tryInitWasm） */
-let wasmTsLogged = false;
-
 function primitiveIdOf(created: unknown): string {
 	const c = created as any;
 	try {
@@ -110,48 +120,6 @@ function primitiveIdOf(created: unknown): string {
 /** 让出主线程，保证写入过程中画布可重绘 */
 function breathe(): Promise<void> {
 	return new Promise<void>(resolve => setTimeout(resolve, 0));
-}
-
-/**
- * 画布弧图元（两点式：startX/startY/endX/endY/arcAngle°）→ 引擎弧
- *（cx/cy/r/startAngle/sweep）。换算与 collectStaticObstacles 的弧采样同式。
- * 之前直接读 centerX/cx/sweep——EDA 弧根本没有这些字段，读回全是 undefined，
- * 拉紧回写后画布圆角全灭（实测 case9 81 弧 → 0）。
- */
-function canvasArcToPrim(a: any, net: string): RenderedPrim | null {
-	const layer: number = a.layer ?? a.layerId ?? 1;
-	const sx = a.startX, sy = a.startY, ex = a.endX, ey = a.endY;
-	if (typeof sx !== 'number' || typeof sy !== 'number' ||
-		typeof ex !== 'number' || typeof ey !== 'number') return null;
-	// 换算与拉紧回写共用（tighten-writeback.arcFromChord）；扫角为 0 时返回 null（布线后处理口径不变）
-	return arcFromChord(net, layer, sx, sy, ex, ey, Number(a.arcAngle ?? a.sweep ?? 0));
-}
-
-/**
- * 拉紧后几何是否与原几何「实质相同」：图元数/长度/端点都在容差内。
- * 相同的网跳过重写——否则 50 个网全删全建，观感就是「只看到删除重建」。
- */
-function sameNetGeometry(
-	origPrims: RenderedPrim[], origVias: PlannedVia[],
-	newPrims: RenderedPrim[], newVias: PlannedVia[],
-): boolean {
-	if (origPrims.length !== newPrims.length || origVias.length !== newVias.length) return false;
-	if (Math.abs(renderedLength(origPrims) - renderedLength(newPrims)) > 0.5) return false;
-	for (let i = 0; i < origPrims.length; i++) {
-		const a = origPrims[i], b = newPrims[i];
-		if (a.kind !== b.kind || a.layer !== b.layer) return false;
-		if (a.kind === 'line' && b.kind === 'line') {
-			if (Math.abs((a.x1 ?? 0) - (b.x1 ?? 0)) > 0.5 || Math.abs((a.y1 ?? 0) - (b.y1 ?? 0)) > 0.5 ||
-				Math.abs((a.x2 ?? 0) - (b.x2 ?? 0)) > 0.5 || Math.abs((a.y2 ?? 0) - (b.y2 ?? 0)) > 0.5) return false;
-		} else if (a.kind === 'arc' && b.kind === 'arc') {
-			if (Math.abs((a.cx ?? 0) - (b.cx ?? 0)) > 0.5 || Math.abs((a.cy ?? 0) - (b.cy ?? 0)) > 0.5 ||
-				Math.abs((a.r ?? 0) - (b.r ?? 0)) > 0.5) return false;
-		}
-	}
-	for (let i = 0; i < origVias.length; i++) {
-		if (Math.hypot(origVias[i].x - newVias[i].x, origVias[i].y - newVias[i].y) > 0.5) return false;
-	}
-	return true;
 }
 
 export class TopologicalRouter {
@@ -196,8 +164,6 @@ export class TopologicalRouter {
 	 */
 	/** 定稿闸门：收尾对账开始后，在途的逐网消息一律忽略（否则旧几何会把终态覆盖回去） */
 	private finalizing = false;
-	/** 混合修复递归深度（J/H 失败网转 RRouter 重布；限 1 层防环） */
-	private hybridRepairDepth = 0;
 	/** 单网最后写入时刻（限频用） */
 	private lastWriteAt = new Map<string, number>();
 	/** 单网已写入几何的签名（收尾时跳过无变化的重写） */
@@ -362,13 +328,14 @@ export class TopologicalRouter {
 	/**
 	 * 拉紧已有布线（独立菜单命令）：对当前 PCB 上所有已布网络做
 	 * 真拉紧（可视图逐边重解）+ 切线圆角圆润，然后回写画布。
-	 * 复用 J/H 引擎结果的形态优化管线——让用户无需完整布线即可
-	 * 单独查看/使用橡皮筋优化效果（含另外两个引擎的产物）。
+	 * J/H 委托布线完成后也复用它（onlyNets=已布网络）做拉紧/圆润，
+	 * 与 RRouter 的逐网规划/画布写入路径分开。
 	 */
 	/** 拉紧在收集阶段被停止/关闭时的空结果 */
 	private tightenCancelledSummary(nets: number): {
 		nets: number; changed: number; savedMil: number; total: number; failed: number;
 		aborted: boolean; verified: number; issues: CopperIssue[]; message: string; cancelled: boolean;
+		segments?: number; vias?: number;
 	} {
 		return {
 			nets, changed: 0, savedMil: 0, total: 0, failed: 0,
@@ -376,7 +343,7 @@ export class TopologicalRouter {
 		};
 	}
 
-	public async tightenExistingRouting(): Promise<{
+	public async tightenExistingRouting(opts?: TightenOptions): Promise<{
 		nets: number; changed: number; savedMil: number; total: number;
 		/** 回写失败的段数 */
 		failed: number;
@@ -390,19 +357,41 @@ export class TopologicalRouter {
 		message: string;
 		/** 用户取消（停止）；中止（aborted）优先于取消 */
 		cancelled: boolean;
+		/** 拉紧后目标网络的模型中导线图元数（J/H 委托后统计用） */
+		segments?: number;
+		/** 目标网络的过孔数 */
+		vias?: number;
 	}> {
-		this.shouldCancel = false;
+		if (!opts?.preserveCancel) this.shouldCancel = false;
 		this.tightening = true;
+		const rawProgress = this.onProgress;
+		const emitProgress = (p: RoutingProgress): void => {
+			if (!rawProgress) return;
+			if (!opts?.nestedProgress) { rawProgress(p); return; }
+			const pct = Math.max(0, Math.min(100, Number(p.percentage) || 0));
+			rawProgress({ ...p, percentage: 90 + Math.round(pct * 0.10) });
+		};
 		// 主线程不做求解（2026-12-27 起无 Worker 直接报错，避免同步 WASM 卡死界面）；
 		// 这里只重置主线程侧默认注入点，求解策略由 Worker 的 init-wasm 握手设定。
-		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
+		setPathSolver(null);
 		try {
-			this.onProgress?.({ stage: '读取规则', percentage: 5, message: '正在读取 DRC 规则与画布几何...' });
+			const onlyNets = opts?.onlyNets;
+			emitProgress({ stage: '读取规则', percentage: 5, message: '正在读取 DRC 规则与画布几何...' });
 			// 用板子真实规则；每段回写用其真实线宽（见 splitRunByWidth），不再强制 10mil
 			const drc = await fetchDRCRules(this.onLog);
 			const _tp0 = Date.now();
-			await this.cachePadShapes();
-			const { padMap, allPads } = await this.collectPads();
+			let padMap: Map<string, EnginePad[]>;
+			let allPads: EnginePad[];
+			if (opts?.padMap && opts?.allPads) {
+				// 布线后处理：复用路由前已读好的焊盘（避免重复逐网 getAllPrimitivesByNet）
+				padMap = opts.padMap;
+				allPads = opts.allPads;
+			} else {
+				await this.cachePadShapes();
+				const loaded = await this.collectPads();
+				padMap = loaded.padMap;
+				allPads = loaded.allPads;
+			}
 			this.ioTiming.padMs += Date.now() - _tp0;
 			if (!padMap.size) throw new Error('当前 PCB 没有网络');
 
@@ -424,6 +413,9 @@ export class TopologicalRouter {
 				const net = String(l.net ?? '');
 				const layer: number = l.layer ?? l.layerId ?? 1;
 				if (!net || !isCu(layer)) continue;
+				// 只处理目标网络（J/H 后处理只拉紧已布网）；其余网的走线不登记 represented，
+				// 留在 baseWorld 里作为静态障碍，画布原样不动
+				if (onlyNets && !onlyNets.has(net)) continue;
 				// 坐标无效的线转不成引擎图元：不登记为「已精确表示」，留在 baseWorld 里当障碍
 				if (!lineEndpointsUsable(l)) continue;
 				const prim = {
@@ -442,6 +434,7 @@ export class TopologicalRouter {
 				const net = String(a.net ?? '');
 				const layer: number = a.layer ?? a.layerId ?? 1;
 				if (!net || !isCu(layer)) continue;
+				if (onlyNets && !onlyNets.has(net)) continue;
 				// 读回扫角为 0 的弧（真机 |arcAngle| < 0.05° 读回即 0）按端点间直线处理，不能从 run 链上丢掉
 				const prim = canvasArcToRendered(a, net);
 				// 转换失败的弧不登记：留在 baseWorld 里当静态障碍（不能从世界里消失）
@@ -466,20 +459,23 @@ export class TopologicalRouter {
 					hole: Number(v.holeDiameter) || 12,
 				};
 				allVias.push(via);
-				if (net && padMap.has(net)) {
+				if (net && padMap.has(net) && (!onlyNets || onlyNets.has(net))) {
 					const e = byNet.get(net) ?? { prims: [], vias: [] };
 					e.vias.push(via);
 					byNet.set(net, e);
 				}
 			}
+			const targetViaCount = onlyNets
+				? allVias.filter(v => !!v.net && onlyNets.has(v.net)).length
+				: allVias.length;
 			const entries = [...byNet.entries()].map(([name, e]) => ({ name, ...e })).filter(e => e.prims.length);
 			if (!entries.length) throw new Error('画布上没有可拉紧的走线');
 			if (this.shouldCancel) return this.tightenCancelledSummary(entries.length);
 
-			this.onProgress?.({ stage: '收集世界', percentage: 25, message: `收集静态世界与 ${entries.length} 个网络的走线...` });
+			emitProgress({ stage: '收集世界', percentage: 25, message: `收集静态世界与 ${entries.length} 个网络的走线...` });
 			// 静态世界不含「已精确表示」的带网络铜层走线（run / tracks 字段）与过孔；
 			// 没转换成功的图元（无效弧/线、折线不足两点等）仍留在 baseWorld 里当障碍
-			looseTracks.push(...(await this.collectPolylineTracks(drc, represented)));
+			looseTracks.push(...(await this.collectPolylineTracks(drc, represented, onlyNets)));
 			const baseWorld = await this.collectStaticObstacles(drc, true, represented);
 
 			// ── 切成「连续导线段」（分支点/过孔为边界），再按线宽变化处拆开 ──
@@ -543,6 +539,13 @@ export class TopologicalRouter {
 				// readNetCopper 会再按 net 字段过滤一遍兜底（客户端若忽略参数返回全板，结果仍正确，只是更慢）
 				listLines: async (net) => ((await eda.pcb_PrimitiveLine.getAll(net)) ?? []).filter((x: any) => String(x?.net ?? '') === net),
 				listArcs: async (net) => ((await eda.pcb_PrimitiveArc.getAll(net)) ?? []).filter((x: any) => String(x?.net ?? '') === net),
+				// 过孔（阶段 1.5 挪孔）：create(net,x,y,hole,dia)；getAll 不带参数现读后按 net 过滤（不确定 via 的 getAll 是否支持按网过滤）
+				createVia: async (net, x, y, hole, dia) => {
+					faultCheck();
+					return primitiveIdOf(await eda.pcb_PrimitiveVia.create(net, x, y, hole, dia));
+				},
+				deleteVias: (ids) => this.deleteExisting('pcb_PrimitiveVia', ids),
+				listVias: async (net) => ((await eda.pcb_PrimitiveVia.getAll()) ?? []).filter((x: any) => String(x?.net ?? '') === net),
 			};
 			// 第一次回写失败即中止整个拉紧（见 TightenWriteback）：终止 Worker / 让回退任务退出
 			let session: { halt(): void } | null = null;
@@ -551,13 +554,13 @@ export class TopologicalRouter {
 			})), this.onLog, () => { session?.halt(); }, statics, maxTraceWidth(drc));
 			const queue = new SerialQueue();
 			const reportProgress = (message: string): void => {
-				this.onProgress?.({
+				emitProgress({
 					stage: '逐段拉紧', percentage: 30 + Math.round((wb.done / total) * 65),
 					message, done: wb.done, total, changed: wb.adopted, savedMil: wb.savedMil,
 				});
 			};
 
-			this.onProgress?.({
+			emitProgress({
 				stage: '逐段拉紧', percentage: 30,
 				message: `共 ${total} 个连续导线段，按可回收余量排序处理...`,
 				done: 0, total, changed: 0, savedMil: 0,
@@ -580,6 +583,16 @@ export class TopologicalRouter {
 						if (out.ignored) return;
 						const name = runs[m.id]?.net ?? '';
 						reportProgress(`${name} ${wb.done}/${total}（${Number(m.newLen ?? m.oldLen ?? 0).toFixed(0)}mil${out.rolledBack ? '，回写失败' : ''}）`);
+						if (!wb.halted) await breathe();
+					});
+				} else if (m.type === 'viaMove') {
+					if (wb.halted) return;
+					void queue.push(async () => {
+						const out = await wb.applyViaMove(m);
+						if (out.ignored) return;
+						if (out.applied) {
+							reportProgress(`过孔 ${m.net}：(${Number(m.oldX).toFixed(1)},${Number(m.oldY).toFixed(1)}) → (${Number(m.x).toFixed(1)},${Number(m.y).toFixed(1)})`);
+						}
 						if (!wb.halted) await breathe();
 					});
 				} else if (m.type === 'netRewrite') {
@@ -619,9 +632,9 @@ export class TopologicalRouter {
 					throw new Error('规划 Worker 无响应（握手超时或 Worker 出错），已中止拉紧');
 				} else {
 					const ws = startWorkerSession(worker as any, queue, jobMsg, handle, {
-						// 完成后 terminate：EDA 每次菜单调用可能重建扩展模块，遗留 Worker 无法被
-						// 后续实例复用，只会泄漏（实测多次运行后残留多个 blob Worker）。
-						keepAlive: false,
+						// 独立菜单：完成后 terminate（EDA 每次菜单调用可能重建扩展模块，遗留 Worker
+						// 无法被后续实例复用，只会泄漏）。route() 内后处理传 keepWorker=true 复用常驻实例。
+						keepAlive: !!opts?.keepWorker,
 						onTerminate: () => {
 							this.tightenWorker = null;
 							this.tightenCancel = null;
@@ -644,14 +657,14 @@ export class TopologicalRouter {
 			await queue.idle();
 
 			// 结束核对：写过的每个网现读一次，画布 ≠ 模型的地方（缺铜/多余铜）如实上报
-			this.onProgress?.({ stage: '核对画布', percentage: 97, message: `核对 ${wb.touchedNets().length} 个已写入网络...` });
+			emitProgress({ stage: '核对画布', percentage: 97, message: `核对 ${wb.touchedNets().length} 个已写入网络...` });
 			const auditIssues = await wb.audit();
 			const cancelled = this.shouldCancel;
 			const sum = wb.summary();
 			const report = formatTightenReport(sum, cancelled);
 			if (sum.rollbacks) this.onLog?.(`有 ${sum.rollbacks} 次回写失败（失败段保持旧走线原样）`, 'warn');
 			this.onLog?.(report.message, report.level);
-			this.onProgress?.({
+			emitProgress({
 				stage: report.stage, percentage: 100, message: report.message,
 				done: sum.done, total: sum.total, changed: sum.adopted, savedMil: sum.savedMil,
 			});
@@ -661,6 +674,7 @@ export class TopologicalRouter {
 				// 未恢复差异与结束核对常指同一处：去重后再汇报（中止时其它网的核对差异照常保留）
 				issues: mergeIssues(sum.unrestored, auditIssues), message: report.message,
 				cancelled,
+				segments: wb.modelPrimCount(), vias: targetViaCount,
 			};
 		} finally {
 			this.tightening = false;
@@ -668,7 +682,7 @@ export class TopologicalRouter {
 	}
 
 	/** 带网络的折线走线（铜层 1/2）→ tracks 条目（逐段一条线），静态世界不再收它们 */
-	private async collectPolylineTracks(drc: DRCRules, represented: RepresentedSet): Promise<TightenTrack[]> {
+	private async collectPolylineTracks(drc: DRCRules, represented: RepresentedSet, onlyNets?: Set<string>): Promise<TightenTrack[]> {
 		const out: TightenTrack[] = [];
 		try {
 			const polylines = (await eda.pcb_PrimitivePolyline.getAll()) ?? [];
@@ -676,6 +690,7 @@ export class TopologicalRouter {
 				const layer: number = pl.layerId ?? pl.layer ?? 1;
 				const net: string = pl.net ?? '';
 				if (!net || (layer !== 1 && layer !== 2)) continue;
+				if (onlyNets && !onlyNets.has(net)) continue;
 				const width = Number(pl.lineWidth) || maxTraceWidth(drc);
 				const pts = parsePolygonPath(pl.polygon?.polygon ?? pl.polygon ?? []);
 				// 至少发出一条 track 才登记为「已精确表示」；不足两点的留在 baseWorld
@@ -1151,7 +1166,7 @@ export class TopologicalRouter {
 		this.shouldCancel = false;
 		// 主线程不做求解（2026-12-27 起无 Worker 直接报错，避免同步 WASM 卡死界面）；
 		// 这里只重置主线程侧默认注入点，求解策略由 Worker 的 init-wasm 握手设定。
-		setPathSolver(null, { allowFallback: RROUTER_SOLVER === 'wasm' ? WASM_FALLBACK_TO_TS : true });
+		setPathSolver(null);
 		this.startedAt = Date.now();
 		this.ioTiming = { drcMs: 0, padMs: 0, clearMs: 0, staticMs: 0, planMs: 0, flushMs: 0, writeMs: 0, createMs: 0, deleteMs: 0, purgeMs: 0, finalizeMs: 0, reconcileMs: 0, writes: 0, prims: 0, finalRewrites: 0, finalSkips: 0 };
 		this.currentOptions = options;
@@ -1162,37 +1177,30 @@ export class TopologicalRouter {
 		let routeFailed = false;
 
 		try {
-			// 提前握手常驻 Worker 的 WASM 求解器：让进度窗内核状态条在 1s 内确定
-			//（原先要等读完 DRC/焊盘/静态障碍后才握手，状态条长时间停在「检测中…」）。
-			if (RROUTER_SOLVER !== 'wasm') {
-				this.onLog?.('求解内核：TS（编译期开关）', 'info');
-			} else {
-				// 提前握手常驻 Worker 的 WASM 求解器：让进度窗内核状态条在 1s 内确定
-				//（原先要等读完 DRC/焊盘/静态障碍后才握手，状态条长时间停在「检测中…」）。
-				let earlyWorker = this.acquireWorker();
-				if (earlyWorker) {
-					const reused = this.wasmWorker === earlyWorker;
-					let ok = await this.tryInitWasm(earlyWorker);
-					// 上一轮 Worker 已被 terminate（停止/重跑）时可能偶发一次握手失败：
-					// 重建 Worker 再握手一次，避免重跑时误判「WASM 加载失败」
-					if (!ok && !this.shouldCancel && !this.worker) {
-						earlyWorker = this.acquireWorker();
-						if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
-					} else if (!ok && !this.shouldCancel && this.worker === earlyWorker && !this.wasmWorker) {
-						this.dropWorker();
-						earlyWorker = this.acquireWorker();
-						if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
-					}
-					if (reused && ok) {
-						// 复用已握手的 Worker 时 tryInitWasm 不会打日志，这里补一条状态让状态条立即更新
-						this.onLog?.('[WASM] 求解内核：已加载启用（复用常驻 Worker）', 'info');
-					}
+			// 提前握手常驻 Worker 的 WASM 求解器（原先要等读完 DRC/焊盘/静态障碍后才握手）。
+			let earlyWorker = this.acquireWorker();
+			if (earlyWorker) {
+				const reused = this.wasmWorker === earlyWorker;
+				let ok = await this.tryInitWasm(earlyWorker);
+				// 上一轮 Worker 已被 terminate（停止/重跑）时可能偶发一次握手失败：
+				// 重建 Worker 再握手一次，避免重跑时误判「WASM 加载失败」
+				if (!ok && !this.shouldCancel && !this.worker) {
+					earlyWorker = this.acquireWorker();
+					if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
+				} else if (!ok && !this.shouldCancel && this.worker === earlyWorker && !this.wasmWorker) {
+					this.dropWorker();
+					earlyWorker = this.acquireWorker();
+					if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
 				}
-				if (!this.shouldCancel && !this.worker) {
-					// 创建 Worker 失败 / 握手失败已被丢弃：绝不回退主线程同步求解（会卡死编辑器、
-					// devtools 白屏），直接报错让用户重跑。
-					throw new Error('规划 Worker 初始化失败（创建失败或 WASM 握手超时），已中止布线以免阻塞编辑器');
+				if (reused && ok) {
+					// 复用已握手的 Worker 时 tryInitWasm 不会打日志，这里补一条状态让状态条立即更新
+					this.onLog?.('[WASM] 求解内核：已加载启用（复用常驻 Worker）', 'info');
 				}
+			}
+			if (!this.shouldCancel && !this.worker) {
+				// 创建 Worker 失败 / 握手失败已被丢弃：绝不回退主线程同步求解（会卡死编辑器、
+				// devtools 白屏），直接报错让用户重跑。
+				throw new Error('规划 Worker 初始化失败（创建失败或 WASM 握手超时），已中止布线以免阻塞编辑器');
 			}
 			// 停止/关闭弹窗可能发生在握手/读取 PCB 期间：尽早退出，不能继续建 Worker 跑完整布线
 			if (this.shouldCancel) return this.cancelledSummary();
@@ -1279,61 +1287,82 @@ export class TopologicalRouter {
 				const t0 = Date.now();
 				// 引擎映射：JRouter = COMPLETION(1) 布通率优先；HRouter = FASTER(0) 速度优先
 				//（EPCB_AutoRoutingOptimization；BETA API 不接受未文档化的 engine 属性）
-				// 拆批委托：BETA API 对大清单不稳定——case12 12 网批实测「4 批全满后
-				// 连续两批挂死」（批 5 挂 11min 才吐 undefined）。批级 race 超时 600s
-				//（case9 最难 7 网批 445s 仍在界内），超时/undefined 的批**二分细分
-				// 重试**（12→6→3，floor 3）：小批已知能成。
+				//
+				// **一次性委托全部网络**：只调用一次内置 autoRouting API 完成全部
+				// 待布网络布线，不做拆批/超时二分重试（多次调用会反复刷新画布、耗时成倍，
+				// 用户要求只布线一次）。完成后只读取画布结果走拉紧/圆润，与 RRouter 分开。
 				const allNames = networks.map(n => n.name);
-				// 小网络板（≤ 24 网）一次委托全部：拆批会让内置路由器把前批走线当
-				// 障碍、每批重复初始化（17 网板实测拆 12+5 两批，明显慢于在 EDA
-				// 手动点一次内置布线，还反复闪烁）。大网络板仍按 12 网拆批规避
-				// BETA API 大清单挂死（见上方注释）。
-				const BATCH = allNames.length <= 24 ? allNames.length : 12;
 				const routedAcc = new Set<string>();
-					// 违规但保留几何的网（不进修复名单，防价值摧毁）
-					const violatingAcc = new Set<string>();
 				const failedAcc = new Set<string>();
-				const callChunk = (chunk: string[]): Promise<unknown> => {
-					const others = allNames.filter(n => !chunk.includes(n));
-					return Promise.race([
-						eda.pcb_Document.autoRouting({
-							RoutingNets: chunk,
-							ignoreNets: [...excluded, ...others],
-							optimization: options.engine === 'hrouter' ? 0 : 1,
-						} as never),
-						new Promise<undefined>(r => setTimeout(() => r(undefined), 600_000)),
-					]);
+				let jhPrimCount = 0;
+				let jhViaCount = 0;
+				const routeProps: any = {
+					RoutingNets: allNames,
+					optimization: options.engine === 'hrouter' ? 0 : 1,
 				};
-				const delegateChunk = async (chunk: string[], depth: number, label: string): Promise<void> => {
+				if (excluded.size) routeProps.ignoreNets = [...excluded];
+				// 长耗时期间每 2s 刷新进度文案（autoRouting 无进度回调，只能按墙钟提示
+				// 已耗时）；百分比保持 20，进入拉紧再跳到 90，避免伪造进度。
+				const activityTimer = setInterval(() => {
 					if (this.shouldCancel) return;
-					let dr: any = await callChunk(chunk);
-					if (!dr || typeof dr !== 'object') {
-						if (chunk.length > 3 && depth < 3) {
-							this.onLog?.(`${engineLabel} ${label} 超时/未返回，二分为 ${Math.ceil(chunk.length / 2)}+${Math.floor(chunk.length / 2)} 网重试`, 'warn');
-							const mid = Math.ceil(chunk.length / 2);
-							await delegateChunk(chunk.slice(0, mid), depth + 1, `${label}a`);
-							await delegateChunk(chunk.slice(mid), depth + 1, `${label}b`);
-							return;
-						}
-						this.onLog?.(`${engineLabel} ${label} 仍未返回，${chunk.length} 网记为失败`, 'error');
-						for (const nm of chunk) failedAcc.add(nm);
-						return;
-					}
-					const failedChunk = new Set<string>(dr.failedNets ?? []);
-					for (const nm of chunk) (failedChunk.has(nm) ? failedAcc : routedAcc).add(nm);
-					this.onLog?.(
-						`${engineLabel} ${label} 完成：成功 ${chunk.length - failedChunk.size}/${chunk.length}（累计 ${Math.round((Date.now() - t0) / 1000)}s）`,
-						failedChunk.size < chunk.length ? 'success' : 'warn',
-					);
-				};
-				for (let i = 0; i < allNames.length && !this.shouldCancel; i += BATCH) {
-					const chunk = allNames.slice(i, i + BATCH);
-					const batchNo = Math.floor(i / BATCH) + 1;
-					await delegateChunk(chunk, 0, `批 ${batchNo}/${Math.ceil(allNames.length / BATCH)}`);
 					this.onProgress?.({
 						stage: '委托内置路由器',
-						percentage: 20 + Math.round(70 * Math.min(1, (i + BATCH) / allNames.length)),
-						message: `${engineLabel} 已处理 ${Math.min(i + BATCH, allNames.length)}/${allNames.length} 个网络...`,
+						percentage: 20,
+						message: `${engineLabel} 正在一次性处理 ${allNames.length} 个网络（已耗时 ${Math.round((Date.now() - t0) / 1000)}s）...`,
+					});
+				}, 2000);
+				let dr: any;
+				// 2026-12-27 实测（case/tighten diptrace 58 网）：EDA 手动菜单的 JRouter/HRouter
+				// 默认带自动布线规则 `iterationCount:1, routingDuration:30`（单轮，10s 内完成）；
+				// 而扩展 API `getAutoRoutingUserConfig()` 只转发文档化字段、丢掉这两个键，
+				// `pcb.js createPangolinJson()` 于是回落成 `iterationCount:30, routingDuration:20`，
+				// 同一块板 JRouter 要跑满 30 轮 ≈ 355s（HRouter ≈ 55s）。在扩展自己的 eda 门面
+				// 实例上临时包一层 getAutoRoutingUserConfig 补回单轮设置（iterationCount:1，
+				// routingDuration 收紧为 1；不改客户端）；实测 diptrace 57/57 网 14.4s，
+				// finally 还原，避免影响其它 API 调用。
+				const docFacade: any = (eda as any)?.pcb_Document;
+				let origGetCfg: any = null;
+				let patchedGetCfg: any = null;
+				try {
+					if (docFacade && typeof docFacade.getAutoRoutingUserConfig === 'function' && Object.isExtensible(docFacade)) {
+						origGetCfg = docFacade.getAutoRoutingUserConfig;
+						patchedGetCfg = async function (this: any, t: any) {
+							const cfg = await origGetCfg.call(this, t);
+							return { ...cfg, iterationCount: 1, routingDuration: 1 };
+						};
+						docFacade.getAutoRoutingUserConfig = patchedGetCfg;
+						if (docFacade.getAutoRoutingUserConfig !== patchedGetCfg) patchedGetCfg = null;
+					}
+				} catch {
+					patchedGetCfg = null;
+				}
+				try {
+					dr = await eda.pcb_Document.autoRouting(routeProps as never);
+				} catch (err) {
+					this.onLog?.(`${engineLabel} 自动布线失败：${err instanceof Error ? err.message : String(err)}`, 'error');
+					dr = null;
+				} finally {
+					clearInterval(activityTimer);
+					if (patchedGetCfg && docFacade) {
+						try { docFacade.getAutoRoutingUserConfig = origGetCfg; } catch { /* ignore */ }
+					}
+				}
+				if (dr && typeof dr === 'object') {
+					const failedSet = new Set<string>(dr.failedNets ?? []);
+					for (const nm of allNames) (failedSet.has(nm) ? failedAcc : routedAcc).add(nm);
+					this.onLog?.(
+						`${engineLabel} 全部 ${allNames.length} 网 完成：成功 ${allNames.length - failedSet.size}/${allNames.length}（累计 ${Math.round((Date.now() - t0) / 1000)}s）`,
+						failedSet.size < allNames.length ? 'success' : 'warn',
+					);
+				} else {
+					this.onLog?.(`${engineLabel} 未返回结果，${allNames.length} 网记为失败`, 'error');
+					for (const nm of allNames) failedAcc.add(nm);
+				}
+				if (!this.shouldCancel) {
+					this.onProgress?.({
+						stage: '委托内置路由器',
+						percentage: 88,
+						message: `${engineLabel} 已处理 ${allNames.length} 个网络，准备读取布线并拉紧...`,
 					});
 				}
 				const dur = Date.now() - t0;
@@ -1342,222 +1371,85 @@ export class TopologicalRouter {
 				this.routedNames = routedAcc;
 				this.failedNames = failedAcc;
 				this.totalNets = networks.length;
-				try {
-					const drcRes = await eda.pcb_Drc.check(true, false, true);
-					const connErrNets = new Set<string>();
-					const walk = (node: any): void => {
-						if (!node) return;
-						if (Array.isArray(node)) { node.forEach(walk); return; }
-						if (node.errorType === 'Connection Error' && node.net && this.routedNames.has(node.net)) connErrNets.add(node.net);
-						if (node.list) walk(node.list);
-					};
-					walk(drcRes);
-					if (connErrNets.size) {
-						this.onLog?.(`DRC 复核：${connErrNets.size} 个「已布」网仍有 Connection Error（内置成功语义宽于全连通）：${[...connErrNets].slice(0, 8).join(', ')}`, 'warn');
-						for (const nm of connErrNets) {
-							this.routedNames.delete(nm);
-							this.failedNames.add(nm);
+				if (!this.shouldCancel) {
+					try {
+						const drcRes = await eda.pcb_Drc.check(true, false, true);
+						const connErrNets = new Set<string>();
+						const walk = (node: any): void => {
+							if (!node) return;
+							if (Array.isArray(node)) { node.forEach(walk); return; }
+							if (node.errorType === 'Connection Error' && node.net && this.routedNames.has(node.net)) connErrNets.add(node.net);
+							if (node.list) walk(node.list);
+						};
+						walk(drcRes);
+						if (connErrNets.size) {
+							this.onLog?.(`DRC 复核：${connErrNets.size} 个「已布」网仍有 Connection Error（内置成功语义宽于全连通）：${[...connErrNets].slice(0, 8).join(', ')}`, 'warn');
+							for (const nm of connErrNets) {
+								this.routedNames.delete(nm);
+								this.failedNames.add(nm);
+							}
 						}
-					}
-				} catch { /* DRC 复核失败不阻断 */ }
+					} catch { /* DRC 复核失败不阻断 */ }
+				}
 
-				// ── 后处理：读回画布几何 → 拉紧 + 圆润（适配三个引擎的产物）→ 回写
-				// 决策：先落盘再优化再刷新（内置路由器直接写画布，无插入前钩子）。
+				// ── 后处理：J/H 只做「读取画布布线 → 拉紧/圆润 → 回写」
+				// 与 RRouter 的逐网规划/形态重解完全分开：内置路由器已经把它自己的走线
+				// 写进画布，这里不再用 RRouter 的可见图重解（那会把布线变成多轮重写、
+				// 耗时成倍），直接复用拉紧管线（tightenExistingRouting）就地拉紧圆润。
 				if (!this.shouldCancel && this.routedNames.size) {
 					try {
-						this.onProgress?.({ stage: '形态优化', percentage: 90, message: '对内置路由结果做拉紧/圆润优化...' });
-						const lines = (await eda.pcb_PrimitiveLine.getAll()) ?? [];
-						const arcs = (await eda.pcb_PrimitiveArc.getAll()) ?? [];
-						const vias = (await eda.pcb_PrimitiveVia.getAll()) ?? [];
-						const byNet = new Map<string, { prims: RenderedPrim[]; vias: PlannedVia[] }>();
-						for (const l of lines as any[]) {
-							const net = String(l.net ?? '');
-							if (!this.routedNames.has(net)) continue;
-							const e = byNet.get(net) ?? { prims: [], vias: [] };
-							e.prims.push({ kind: 'line', net, layer: l.layer ?? l.layerId ?? 1, x1: l.startX ?? l.x, y1: l.startY ?? l.y, x2: l.endX, y2: l.endY });
-							byNet.set(net, e);
-						}
-						for (const a of arcs as any[]) {
-							const net = String(a.net ?? '');
-							if (!this.routedNames.has(net)) continue;
-							const e = byNet.get(net) ?? { prims: [], vias: [] };
-							const prim = canvasArcToPrim(a, net);
-							if (prim) e.prims.push(prim);
-							byNet.set(net, e);
-						}
-						for (const v of vias as any[]) {
-							const net = String(v.net ?? '');
-							if (!this.routedNames.has(net)) continue;
-							const e = byNet.get(net) ?? { prims: [], vias: [] };
-							e.vias.push({ net, x: v.x, y: v.y, dia: v.viaDiameter ?? 24, hole: v.holeDiameter ?? 12 });
-							byNet.set(net, e);
-						}
-						const entries = [...byNet.entries()].map(([name, e]) => ({ name, ...e }));
-						// 后处理管线（引擎公开入口）：摘本网旧几何 → 可视图逐边重解
-						//（真拉紧）→ 更短才采纳 → 圆润。allPads 传真实焊盘（MST/保护集），
-						// baseWorld 传全画布静态世界（邻网/排除网焊盘走线铺铜板框——
-						// 缺了它重解路径会合法地压上这些铜，DRC 违规暴涨）。
-						const staticWorld = await this.collectStaticObstacles(drc);
-						const eng = new PlanningEngine();
-						const optimized = await eng.postProcessImportedNets(entries, drc, networks.flatMap(n => n.pads), staticWorld, (m, l) => this.onLog?.(m, l));
-						// 回写：只重写几何有变化的网，且逐网「删旧→写新」。
-						// 原实现先全板 purgeManagedNets 再逐网重写，观感是整板走线
-						// 消失再重画（闪烁）；未变网保留内置路由器画布几何不动。
-						const changedEntries = optimized.filter(e => {
-							if (!e.prims.length) return false;
-							const orig = byNet.get(e.name);
-							return !orig || !sameNetGeometry(orig.prims, orig.vias, e.prims, e.vias);
+						this.onProgress?.({ stage: '拉紧圆润', percentage: 88, message: '读取内置布线并拉紧/圆润...' });
+						const tightenRes = await this.tightenExistingRouting({
+							onlyNets: new Set(this.routedNames),
+							keepWorker: true,
+							preserveCancel: true,
+							padMap,
+							allPads,
+							nestedProgress: true,
 						});
-						const changedSet = new Set(changedEntries.map(e => e.name));
-						const staleByNet = new Map<string, { lines: string[]; arcs: string[]; vias: string[] }>();
-						const collectStale = async (
-							cls: 'pcb_PrimitiveLine' | 'pcb_PrimitiveArc' | 'pcb_PrimitiveVia',
-							key: 'lines' | 'arcs' | 'vias',
-						): Promise<void> => {
-							try {
-								const items = await (eda as any)[cls].getAll();
-								for (const o of items ?? []) {
-									const net = String(o?.net ?? '');
-									if (!changedSet.has(net)) continue;
-									const id = o?.primitiveId;
-									if (typeof id !== 'string' || !id) continue;
-									let rec = staleByNet.get(net);
-									if (!rec) { rec = { lines: [], arcs: [], vias: [] }; staleByNet.set(net, rec); }
-									rec[key].push(id);
-								}
-							} catch { /* 旧图元收集失败：留给后续对账清理 */ }
-						};
-						await collectStale('pcb_PrimitiveLine', 'lines');
-						await collectStale('pcb_PrimitiveArc', 'arcs');
-						await collectStale('pcb_PrimitiveVia', 'vias');
-						this.netPrimIds.clear();
-						for (const e of changedEntries) {
-							const rec = staleByNet.get(e.name);
-							if (rec) {
-								if (rec.lines.length) await this.deleteExisting('pcb_PrimitiveLine', rec.lines);
-								if (rec.arcs.length) await this.deleteExisting('pcb_PrimitiveArc', rec.arcs);
-								if (rec.vias.length) await this.deleteExisting('pcb_PrimitiveVia', rec.vias);
-							}
-							await this.writeNet(e.name, e.prims, e.vias, true);
-						}
-						const changed = optimized.filter(e => e.changed).length;
-						this.onLog?.(`形态优化完成：${optimized.length} 网（${changed} 网有缩短，重写 ${changedEntries.length} 网）`, 'info');
-
-						// ── DRC 违规归属降级（诚实口径）：内置引擎产物可能带间距违规
-						//（case9 拆批实测 ~70 处 SMD Pad to Track / Track to Via 等）。
-						// errData.position 单位是 10mil（×10 转画布 mil），obj1/obj2 的
-						// net 常缺失 → 按违规点到已布网图元的最近距离（≤30mil）归属。
-						// 违规网从「已布」降级为「失败」，后续可做选择性混合修复。
-						try {
-							const drcRes2 = await eda.pcb_Drc.check(true, false, true);
-							const viol: Array<{ x: number; y: number; kind: string }> = [];
-							const walkV = (node: any): void => {
-								if (!node) return;
-								if (Array.isArray(node)) { node.forEach(walkV); return; }
-								// 连接类错误（errorType=Connection Error，未连接焊盘的
-								// errorObjType 是 "SMD Pad"/"TH Pad" 且无 minDistance）
-								// 不是走线间距违规——c12v143 实测误归属把 77 网降到 20。
-								if (node.errorType === 'Connection Error') return;
-								if (node.errorObjType && node.errorObjType !== 'Connection Error' && node.errorObjType !== 'Board Outline to SMD Pad') {
-									const ed = node.explanation?.errData ?? {};
-									// 真间距违规必带 minDistance/clearance；缺的是连接/其它类
-									if (!Number.isFinite(ed.minDistance) && !Number.isFinite(ed.clearance)) return;
-									const p = ed.position;
-									if (p && Number.isFinite(p.x) && Number.isFinite(p.y)) viol.push({ x: p.x * 10, y: p.y * 10, kind: String(node.errorObjType) });
-									return;
-								}
-								if (node.list) walkV(node.list);
-							};
-							walkV(drcRes2);
-							if (viol.length) {
-								const segDist = (px: number, py: number, x1: number, y1: number, x2: number, y2: number): number => {
-									const dx = x2 - x1, dy = y2 - y1;
-									const L2 = dx * dx + dy * dy;
-									const t = L2 ? Math.max(0, Math.min(1, ((px - x1) * dx + (py - y1) * dy) / L2)) : 0;
-									return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-								};
-								const bad = new Map<string, number>();
-								for (const v of viol) {
-									let bestNet = '', bestD = 30;
-									for (const e of optimized) {
-										for (const pr of e.prims) {
-											if (pr.kind === 'line') {
-												const d2 = segDist(v.x, v.y, pr.x1 ?? 0, pr.y1 ?? 0, pr.x2 ?? pr.x1 ?? 0, pr.y2 ?? pr.y1 ?? 0);
-												if (d2 < bestD) { bestD = d2; bestNet = e.name; }
-											}
-										}
-										for (const pv of e.vias) {
-											const d2 = Math.hypot(v.x - pv.x, v.y - pv.y);
-											if (d2 < bestD) { bestD = d2; bestNet = e.name; }
-										}
-									}
-									if (bestNet && this.routedNames.has(bestNet)) bad.set(bestNet, (bad.get(bestNet) ?? 0) + 1);
-								}
-								if (bad.size) {
-									for (const nm of bad.keys()) {
-										this.routedNames.delete(nm);
-										this.failedNames.add(nm);
-										// 违规网的几何保留在画布上（连通但 DRC 脏）——
-										// c12v142 实测把它们拆给修复引擎重布、预算不足时
-										// 64 网悬空（80→34 的价值摧毁）。修复名单只收
-										// 无几何的网，违规网通过 excludeNets 保护。
-										violatingAcc.add(nm);
-									}
-									this.onLog?.(`DRC 违规归属：${bad.size} 网带间距违规已降级为失败（${[...bad].slice(0, 6).map(([n, c]) => `${n}×${c}`).join(', ')}）`, 'warn');
-								}
-							}
-						} catch { /* 违规归属失败不阻断 */ }
+						jhPrimCount = tightenRes.segments ?? 0;
+						jhViaCount = tightenRes.vias ?? 0;
+						this.onLog?.(
+							`${engineLabel} 拉紧圆润：${tightenRes.nets} 网 ${tightenRes.total} 段，采纳 ${tightenRes.changed} 段，省 ${tightenRes.savedMil.toFixed(0)}mil` +
+							(tightenRes.cancelled ? '（已停止）' : ''),
+							'info',
+						);
 					} catch (err) {
-						this.onLog?.('后处理失败（保留内置路由原几何）：' + (err instanceof Error ? err.message : String(err)), 'warn');
+						this.onLog?.('拉紧后处理失败（保留内置路由原几何）：' + (err instanceof Error ? err.message : String(err)), 'warn');
+						try {
+							const [ls, as, vs] = await Promise.all([
+								eda.pcb_PrimitiveLine.getAll(),
+								eda.pcb_PrimitiveArc.getAll(),
+								eda.pcb_PrimitiveVia.getAll(),
+							]);
+							const rn = this.routedNames;
+							jhPrimCount = [...(ls ?? []), ...(as ?? [])].filter((o: any) => rn.has(String(o?.net ?? ''))).length;
+							jhViaCount = (vs ?? []).filter((o: any) => rn.has(String(o?.net ?? ''))).length;
+						} catch { /* ignore */ }
 					}
 				}
 
-				// ── 混合修复：J/H 全部成功 → 收工；有失败/违规网 → 受限递归一次
-				// RRouter（成功网进 excludeNets：不再布、其走线留画布当静态障碍，
-				// 修复网绕行）。复用整条主管线，避免在本块内复制规划/写入逻辑。
-				if (!this.failedNames.size || this.shouldCancel || this.hybridRepairDepth > 0) {
-					this.emitStats();
-					const stats = this.snapshotStats();
-					this.onProgress?.({ stage: '完成', percentage: 100, message: '委托布线完成' });
-					return {
-						...stats,
-						cancelled: this.shouldCancel,
-						failed: [...this.failedNames],
-						logs: [],
-					} as never;
-				}
-				const jhRouted = routedAcc.size;
-				const jhFailed = [...this.failedNames];
-				// 修复名单 = 无几何的网（未解 + 连通降级）；违规网几何保留，
-				// 通过 excludeNets 挡在修复运行外（其走线照旧当静态障碍）
-				const repairCount = jhFailed.filter(n => !violatingAcc.has(n)).length;
-				this.onLog?.(`混合修复：${repairCount} 网无几何转 RRouter 重布；${violatingAcc.size} 网违规保留几何（DRC 脏但连通）`, 'info');
-				// 子 route() 开头会按 netPrimIds/touchedNets 清「上一轮走线」——
-				// 先清空账本让它跳过，J/H 成功走线留在画布当修复网的静态障碍
-				//（排除网的走线 collectStaticObstacles 照收，README 语义）。
-				this.netPrimIds.clear();
-				this.touchedNets.clear();
-				// 子 route() 的 isRouting 守卫会拦住递归（外层还挂着 true）——
-				// 递归是本运行的最后动作，临时放开，外层 finally 再兜底复位。
-				this.isRouting = false;
-				this.hybridRepairDepth++;
-				try {
-					const sub = await this.route({
-						...options,
-						engine: 'rrouter',
-						hybridDelegate: false,   // 修复阶段不再回委托 BETA API（刚被它坑过）
-						excludeNets: [...excluded, ...routedAcc, ...violatingAcc],
+				// J/H 自身的布通/失败/焊盘统计：内置布线器直接写画布，不走逐网写入账本，
+				// 这里按最终 routedNames/failedNames 补齐，避免进度窗显示 0。
+				this.totalNets = allNames.length;
+				this.totalPads = networks.reduce((s, n) => s + n.pads.length, 0);
+				this.netPadStats.clear();
+				for (const n of networks) {
+					this.netPadStats.set(n.name, {
+						total: n.pads.length,
+						routed: this.routedNames.has(n.name) ? n.pads.length : 0,
 					});
-					return {
-						...sub,
-						totalNets: allNames.length,
-						routedNets: jhRouted + sub.routedNets,
-						failedNets: sub.failedNets,
-						elapsedMs: (sub.elapsedMs ?? 0) + (Date.now() - t0),
-					} as never;
-				} finally {
-					this.hybridRepairDepth--;
 				}
+				// J/H 不走逐网写入账本（netGeom 为空），段数/过孔数取拉紧后的实际模型计数
+				const stats: RouteStats = { ...this.snapshotStats(), segments: jhPrimCount, vias: jhViaCount };
+				this.onStats?.(stats);
+				this.onProgress?.({ stage: '完成', percentage: 100, message: '委托布线完成' });
+				return {
+					...stats,
+					cancelled: this.shouldCancel,
+					failed: [...this.failedNames],
+					logs: [],
+				} as never;
 			}
 
 			// 清掉本轮要布的网络在画布上的既有走线/过孔（含上一次会话留下的）。
@@ -1630,7 +1522,7 @@ export class TopologicalRouter {
 				message: options.livePreview ? '正在规划并实时写入走线...' : '正在规划走线...',
 			});
 
-			// 求解内核状态日志已在 route 开头发出（让进度窗状态条第一时间确定）
+			// 求解内核状态日志已在 route 开头发出
 			if (this.shouldCancel) return this.cancelledSummary();
 			const worker = this.acquireWorker();
 			let result: PlanningResult;
@@ -1849,28 +1741,20 @@ export class TopologicalRouter {
 	}
 
 	/**
-	 * 编译期开关为 wasm 时，给 Worker 送 .wasm 字节并握手。
-	 * 返回是否成功加载 —— 失败不影响后续流程（Worker 走 TS 求解器）。
+	 * 给 Worker 送 .wasm 字节并握手（求解内核固定 WASM，无 TS 回退）。
+	 * 返回是否成功加载 —— 失败则后续求解直接判无解。
 	 */
 	private async tryInitWasm(worker: Worker): Promise<boolean> {
-		if (RROUTER_SOLVER !== 'wasm') {
-			if (!wasmTsLogged) {
-				wasmTsLogged = true;
-				console.log('[RRouter] [WASM] 主线程：编译期开关 RROUTER_SOLVER=ts —— 使用内置 TS 求解器');
-			}
-			return false;
-		}
 		// 同一个常驻 Worker 已握手成功：重跑/再次布线直接复用，不再重复传 wasm
 		if (this.wasmWorker === worker) return true;
 		const bytes = await readExtensionFileBytes('dist/rb-solver.wasm');
 		if (!bytes) {
-			// 读不到 .wasm 也要通知 Worker：Worker 收到空字节会走「加载失败」分支并按
-			// WASM_FALLBACK_TO_TS 设定回退策略 —— 禁止回退时后续注入点直接判无解，
-			// 而不是静默用 TS 实现（否则开关看起来「没生效」）。
-			const tail = WASM_FALLBACK_TO_TS ? '回退 TS 求解器' : '禁止回退 → 本次布线将判无解';
+			// 读不到 .wasm 也要通知 Worker：Worker 收到空字节会走「加载失败」分支，
+			// 无 TS 回退 → 后续注入点直接判无解。
+			const tail = '禁止回退 → 本次布线将判无解';
 			console.warn('[RRouter] [WASM] 主线程：读不到 dist/rb-solver.wasm，' + tail);
 			this.onLog?.(`[WASM] 求解内核：读不到 dist/rb-solver.wasm，${tail}`, 'warn');
-			showWarning(`WASM 求解内核：读不到 dist/rb-solver.wasm，${tail}`);
+			// 不再弹 Toast（用户反馈：WASM 内核提示是干扰信息）；错误已记入 onLog/console
 			await this.initWasmInWorker(worker, new Uint8Array(0));
 			return false;
 		}
@@ -1881,7 +1765,6 @@ export class TopologicalRouter {
 			this.onLog?.('[WASM] 求解内核：已加载启用（后续求解由 WASM 执行）', 'info');
 			// bytes.buffer 已 transfer 给 Worker，不能再读 byteLength（会显示 0）
 			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${wasmLen} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
-			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
 		} else if (res.error === '已停止' || this.shouldCancel) {
 			// 用户在握手期间停止/关窗：不算加载失败，静默丢弃 Worker
 			if (this.worker === worker) this.dropWorker();
@@ -1890,9 +1773,8 @@ export class TopologicalRouter {
 			// 任何握手失败（超时 / Worker 错误 / 模块实例化异常）都丢弃这个 Worker：
 			// 留着可能处于半坏状态，下次重跑直接重建并重新握手，不依赖上次失败状态。
 			if (this.worker === worker) this.dropWorker();
-			const tail = WASM_FALLBACK_TO_TS ? '，回退 TS 求解器' : '，禁止回退 → 本次布线将判无解';
+			const tail = '，禁止回退 → 本次布线将判无解';
 			console.warn(`[RRouter] [WASM] 主线程：WASM 求解内核加载失败 —— ${res.error ?? '未知原因'}`);
-			showWarning(`WASM 求解内核加载失败${tail}（${res.error ?? '未知原因'}）`);
 			this.onLog?.(`[WASM] 求解内核：加载失败（${res.error ?? '未知原因'}）${tail}`, 'warn');
 		}
 		return res.ok;
@@ -2359,22 +2241,18 @@ export class TopologicalRouter {
 		return removed;
 	}
 
-	/** 写入一个网络的图元（先删除旧图元，再按链式顺序接续创建） */
-	private writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
-		return this.withCanvasLock(() => this.writeNetLocked(name, primsRaw, vias, force));
-	}
-
-	private async writeNetLocked(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
-		const _wT = Date.now();
-		// EDA 命令组（beginCommandGroup/commitCommandGroup）：把「删旧 + 建过孔 + 建走线」
-		// 包成一个事务，只触发一次画布提交/撤销单元（EDA v4.1.93+ BETA API）。
-		// 同一时间只允许一个打开的命令组 —— 外层 withCanvasLock 已保证串行；
-		// 若 EDA 内部已有别的命令组或旧客户端不支持，退化为普通逐条写入。
+	/**
+	 * 把一组画布修改包进 EDA 命令组（beginCommandGroup/commitCommandGroup）：
+	 * 整个组只触发一次画布提交/生效（EDA v4.1.93+ BETA API 实测），组内抛错则
+	 * 整体 rollback（「动作绝不净损失」）。客户端不支持命令组或开启失败时退化
+	 * 为直接执行。
+	 */
+	private async withCommandGroup<T>(label: string, fn: () => Promise<T>): Promise<T> {
 		const docApi: any = (eda as any)?.pcb_Document;
 		let gid: string | null = null;
 		if (docApi && typeof docApi.beginCommandGroup === 'function') {
 			try {
-				const gr = await docApi.beginCommandGroup(`RRouter ${name}`);
+				const gr = await docApi.beginCommandGroup(label);
 				gid = gr && typeof gr === 'object' ? gr.groupId : gr;
 				if (typeof gid !== 'string' || !gid) gid = null;
 			} catch {
@@ -2383,9 +2261,43 @@ export class TopologicalRouter {
 		}
 		let ok = false;
 		try {
-		await this.deleteNetLocked(name);
-		if (this.currentOptions?.livePreview === false && !force) { ok = true; return; }
+			const r = await fn();
+			ok = true;
+			return r;
+		} finally {
+			if (gid) {
+				try {
+					if (ok) await docApi.commitCommandGroup(gid);
+					else await docApi.rollbackCommandGroup(gid);
+				} catch (err) {
+					console.warn(`[RRouter] 命令组${ok ? '提交' : '回滚'}失败 (${label}):`, err);
+				}
+			}
+		}
+	}
 
+	/** 写入一个网络的图元（先删除旧图元，再按链式顺序接续创建） */
+	private writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
+		return this.withCanvasLock(() => this.writeNetLocked(name, primsRaw, vias, force));
+	}
+
+	private async writeNetLocked(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
+		// 把「删旧 + 建过孔 + 建走线」包成一个事务，只触发一次画布提交/撤销单元；
+		// 同一时间只允许一个打开的命令组 —— 外层 withCanvasLock 已保证串行。
+		await this.withCommandGroup(`RRouter ${name}`, async () => {
+			await this.deleteNetLocked(name);
+			if (this.currentOptions?.livePreview === false && !force) return;
+			await this.createNetPrimitivesLocked(name, primsRaw, vias);
+		});
+	}
+
+	/**
+	 * 仅创建并登记一个网络的图元（不删旧、不开关命令组，调用方负责事务与删除）。
+	 * 供 writeNetLocked 与「后处理批量重写」共用：批量重写时全部网络共用一个命令组，
+	 * 避免逐网 commit 导致的画布反复重绘闪烁。
+	 */
+	private async createNetPrimitivesLocked(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[]): Promise<void> {
+		const _wT = Date.now();
 		// 线宽按网络从设计规则取（网络规则 Track 字段）；无规则网用参数窗默认线宽
 		const drcWidth = this.routeDrc ? traceWidthForNet(this.routeDrc, name) : (this.currentOptions?.traceWidthMil ?? 10);
 		const prims = mergePrims(primsRaw);
@@ -2500,17 +2412,6 @@ export class TopologicalRouter {
 		if (rec.lines.length || rec.arcs.length || rec.vias.length) this.touchedNets.add(name);
 		if (missed) this.onLog?.(`写入 ${name}: ${missed} 个图元创建失败（重试后仍缺，交画布核对重写）`, 'warn');
 		this.emitStats();
-		ok = true;
-		} finally {
-			if (gid) {
-				try {
-					if (ok) await docApi.commitCommandGroup(gid);
-					else await docApi.rollbackCommandGroup(gid);
-				} catch (err) {
-					console.warn(`[RRouter] 命令组${ok ? '提交' : '回滚'}失败 (${name}):`, err);
-				}
-			}
-		}
 	}
 
 	/** 几何签名：用于跳过无变化的重写（坐标加权和 + 数量） */
@@ -2564,20 +2465,20 @@ export class TopologicalRouter {
 	}
 
 	cancel(): void {
-		// 拉紧进行中（isRouting 为 false）：同样走协同取消，已写入部分保留
-		if (!this.isRouting) {
-			if (this.tightening) {
-				this.shouldCancel = true;
-				const w = this.tightenWorker;
-				try { w?.terminate(); } catch { /* ignore */ }
-				this.tightenWorker = null;
-				if (w && this.worker === w) { this.worker = null; this.wasmWorker = null; }
-				this.tightenCancel?.();
-				this.tightenCancel = null;
-				this.onLog?.('拉紧已停止', 'warn');
-			}
+		// 拉紧进行中（独立菜单 isRouting=false；或 J/H 委托布线后的拉紧后处理 isRouting=true）：
+		// 优先走拉紧协同取消，已写入部分保留
+		if (this.tightening) {
+			this.shouldCancel = true;
+			const w = this.tightenWorker;
+			try { w?.terminate(); } catch { /* ignore */ }
+			this.tightenWorker = null;
+			if (w && this.worker === w) { this.worker = null; this.wasmWorker = null; }
+			this.tightenCancel?.();
+			this.tightenCancel = null;
+			this.onLog?.('拉紧已停止', 'warn');
 			return;
 		}
+		if (!this.isRouting) return;
 		this.shouldCancel = true;
 		// 停止语义（用户拍板）：点击停止 = 立刻杀掉 worker（几十 ms）、画布保留
 		// 已写入内容、此后不再有任何写入。旧实现依赖引擎在 checkCancelled

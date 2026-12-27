@@ -9,6 +9,10 @@
  */
 
 import { runTightenJob, padsConnectedByCopper, TightenJobInput, TightenJobEvent } from '../src/router/tighten-job';
+import { getTightenWasm } from '../src/router/wasm-tighten';
+import { initOfflineWasm } from '../src/router/offline-wasm';
+import * as fs from 'fs';
+import * as path from 'path';
 import * as C from '../src/router/tighten-core';
 import { padShapeDistance, buildPolylineObstacle, buildPolygonObstacle, RBObstacle } from '../src/router/rubberband-engine';
 import { PlanningEngine } from '../src/router/planning-engine';
@@ -63,6 +67,13 @@ function mkRun(id: number, net: string, prims: RenderedPrim[], width?: number): 
 }
 
 interface JobOut { events: TightenJobEvent[]; final: Map<number, RenderedPrim[]>; ms: number; done: any }
+/** 直接调用 WASM 拉紧链（无世界障碍的圆角单测） */
+function wasmTighten(prims: RenderedPrim[], fixed: C.FixedPt[], opts: { taut?: boolean } = {}, orig: RenderedPrim[] = prims) {
+	const core = getTightenWasm();
+	if (!core) throw new Error('WASM 拉紧内核未初始化');
+	core.loadWorld([]);
+	return core.tightenChain({ net: 'A', layer: 1, width: 10, selfGroup: 'run:0' }, prims, fixed, { taut: opts.taut !== false }, orig);
+}
 async function job(input: Partial<TightenJobInput> & { runs: Run[] }): Promise<JobOut> {
 	const msg: TightenJobInput = {
 		type: 'tighten', drc, allPads: [], padShapes: {}, baseWorld: [], vias: [], ...input,
@@ -392,11 +403,9 @@ describe('>120° 发夹折返（内有外网焊盘）', async () => {
 });
 
 describe('非切向线-弧接缝 → 圆角（内核直接调用）', () => {
-	const world = new C.TightenWorld();
-	const env: C.RunEnv = { world, net: 'A', layer: 1, width: 10, selfGroups: new Set(), origSlack: () => 1e9 };
 	const la = [L('A', 0, 0, 50, 0), ARC('A', 80, 0, 30, Math.PI, -Math.PI / 2)];
 	const fx: C.FixedPt[] = [{ x: 0, y: 0, kind: 'end' }, { x: 80, y: 30, kind: 'end' }];
-	const r = C.tightenChain(env, la, fx, { taut: false })!;
+	const r = wasmTighten(la, fx, { taut: false })!;
 	const st = C.cornerStats(r.prims, fx);
 	assert(!!r && st.kinks === 0 && C.chainMaxGap(r.prims) < 1e-6, `线-弧非切向接缝被圆掉（kinks ${st.kinks}）`);
 	assert(len(r.prims) < len(la), '圆角后更短');
@@ -404,7 +413,7 @@ describe('非切向线-弧接缝 → 圆角（内核直接调用）', () => {
 	// 弧-线：弧终点 (30,30) 切向向上，线向右上 → 改成向右
 	const al2 = [ARC('A', 0, 30, 30, -Math.PI / 2, Math.PI / 2), L('A', 30, 30, 90, 30)];
 	const fx2: C.FixedPt[] = [{ x: 0, y: 0, kind: 'end' }, { x: 90, y: 30, kind: 'end' }];
-	const r2 = C.tightenChain(env, al2, fx2, { taut: false })!;
+	const r2 = wasmTighten(al2, fx2, { taut: false })!;
 	assert(!!r2 && C.cornerStats(r2.prims, fx2).kinks === 0 && C.chainMaxGap(r2.prims) < 1e-6, '弧-线非切向接缝被圆掉');
 	void al;
 	// 带障碍：拉紧不可能完全拉直时，仍无尖角
@@ -463,10 +472,8 @@ describe('1.5mil 碎段：链保持连续', async () => {
 	const input = { allPads: [P], padShapes: ps, runs: [run] };
 	const out = await job(input);
 	checkJob('碎段', input, out, { sharp0: true });
-	const world = new C.TightenWorld();
-	const env: C.RunEnv = { world, net: 'A', layer: 1, width: 10, selfGroups: new Set(), origSlack: () => 1e9 };
 	const fx: C.FixedPt[] = [{ x: 0, y: 0, kind: 'end' }, { x: 51, y: 60, kind: 'end' }];
-	const r = C.tightenChain(env, run.prims, fx, { taut: false })!;
+	const r = wasmTighten(run.prims, fx, { taut: false })!;
 	assert(C.chainMaxGap(r.prims) < 1e-6 && C.cornerStats(r.prims, fx).sharp === 0, '只圆角时碎段不丢、无断口、无尖角');
 });
 
@@ -809,34 +816,9 @@ describe('评审3b：步进器误差 ≤ TRACE_TAU（由两侧 Lipschitz 可证�
 	assert(worstOver <= 0.002 + 1e-9, `返回值高于真值不超过 TRACE_TAU（${worstOver.toFixed(5)}）`);
 });
 
-describe('评审3c：regionSwallows 不能只看代表点（焊盘中心在外、角在切角区内）', () => {
-	const ps: Record<string, PadShape> = {};
-	// 外网 60×60 焊盘压着原走线（既有违规）：中心 (60,−20) 在切角区外，上边角 (90,10) 在切角区内
-	const P = pad('B', 60, -20, ['RECT', 60, 60], ps);
-	const world = new C.TightenWorld();
-	C.padItems(world, [P], ps, drc);
-	const prims = poly('A', [[0, 0], [100, 0], [100, 100]]);
-	const env: C.RunEnv = {
-		world, net: 'A', layer: 1, width: 10, selfGroups: new Set(),
-		origSlack: g => C.slackOfPrimsVsItems(prims, 10, world.groupItems(g)),
-	};
-	const out = C.roundCorners(env, prims, [{ x: 0, y: 0, kind: 'end' }, { x: 100, y: 100, kind: 'end' }]);
-	const corners = [{ x: 90, y: 10 }, { x: 30, y: 10 }, { x: 30, y: -50 }, { x: 90, y: -50 }];
-	assert(out.some(p => p.kind === 'arc'), `仍然圆角了（${out.length} 个图元）`);
-	assert(sameHomotopy(prims, out, corners), '圆角没有把焊盘的角划到走线另一侧');
-});
-
-describe('评审3d：arcSteps 的弦高界不被 720 步封顶破坏（大半径）', () => {
-	let worst = 0;
-	for (const [s, span, sag] of [[1e4, TAU, 0.002], [3000, TAU, 0.02], [1e5, Math.PI, 0.02], [500, TAU, 0.002]] as const) {
-		const n = C.arcSteps(s, span, sag);
-		const sagActual = s * (1 - Math.cos(span / n / 2));
-		worst = Math.max(worst, sagActual / sag);
-	}
-	assert(worst <= 1 + 1e-9, `弦高 ≤ 目标弦高（最大比值 ${worst.toFixed(3)}）`);
-});
-
 (async () => {
+	const wasmOk = await initOfflineWasm(new Uint8Array(fs.readFileSync(path.resolve(process.cwd(), 'wasm', 'rb-solver.wasm'))));
+	assert(wasmOk, 'WASM 拉紧内核加载');
 	for (const t of queue) {
 		console.log(`\n▶ ${t.name}`);
 		try {

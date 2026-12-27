@@ -46,6 +46,10 @@ export interface WritebackApi {
 	deleteArcs(ids: string[]): Promise<unknown>;
 	listLines(net: string): Promise<any[]>;
 	listArcs(net: string): Promise<any[]>;
+	/** 过孔（拉紧阶段 1.5 挪孔）：create 参数顺序与 EDA pcb_PrimitiveVia.create(net,x,y,hole,dia) 一致 */
+	createVia(net: string, x: number, y: number, hole: number, dia: number): Promise<string>;
+	deleteVias(ids: string[]): Promise<unknown>;
+	listVias(net: string): Promise<any[]>;
 }
 
 /** 几何匹配容差（mil）：覆盖弧读回 0.1mil / 0.1° 取整带来的偏差 */
@@ -923,6 +927,7 @@ export interface StaticCopper { net: string; layer: number; width: number; prim:
 
 export interface RunMsg { id: number; prims: RenderedPrim[] | null; oldLen?: number; newLen?: number }
 export interface NetRewriteMsg { net: string; prims: RenderedPrim[] | null; oldLen?: number; newLen?: number }
+export interface ViaMoveMsg { net: string; oldX: number; oldY: number; x: number; y: number; dia: number; hole: number }
 
 export interface ApplyOutcome {
 	applied: boolean;
@@ -1049,6 +1054,13 @@ export class TightenWriteback {
 	}
 	/** 某段当前的模型几何（测试/诊断用） */
 	primsOf(id: number): RenderedPrim[] { return [...(this.runs.get(id)?.prims ?? [])]; }
+	/** 当前模型里的导线图元数（全部 run 当前几何 + 只读静态铜），布线后处理用于进度统计 */
+	modelPrimCount(): number {
+		let n = 0;
+		for (const r of this.runs.values()) n += r.prims.length;
+		for (const arr of this.statics.values()) n += arr.length;
+		return n;
+	}
 	/** 写过（或尝试写过）画布的网 */
 	touchedNets(): string[] { return [...this.touched]; }
 
@@ -1111,6 +1123,82 @@ export class TightenWriteback {
 		this.overBudgetCount++;
 		this.log?.(`${label}未采纳：${res.error}`, 'warn');
 		return { applied: false, reason: res.error, overBudget: true };
+	}
+
+	/**
+	 * 过孔移动回写：现读该网过孔 → 按几何匹配旧孔（不信任 id，但删除仍用当前读到的 id）→
+	 * 先删旧孔再建新孔 → 现读校验新孔在目标位、旧位无孔；失败则删新孔、原位重建旧孔并中止整个拉紧
+	 * （后续 tightenRun 的走线端点都指向新孔位置，孔没挪过去必须整体停下）。
+	 */
+	async applyViaMove(msg: ViaMoveMsg): Promise<ApplyOutcome> {
+		if (this.haltedFlag) return this.ignore();
+		const net = msg.net;
+		if (!net) return { applied: false, reason: '无网络过孔' };
+		const tx = snapGrid(msg.x), ty = snapGrid(msg.y);
+		const ox = snapGrid(msg.oldX), oy = snapGrid(msg.oldY);
+		if (Math.hypot(tx - ox, ty - oy) < 0.05) return { applied: true };
+		const posOf = (v: any): Pt => ({
+			x: Number(v?.x ?? v?.center?.x), y: Number(v?.y ?? v?.center?.y),
+		});
+		const readVias = async (): Promise<any[]> => ((await this.api.listVias(net)) ?? [])
+			.filter((v: any) => String(v?.net ?? '') === net);
+		const hit = (vias: any[], x: number, y: number, tol = 0.35): any[] => vias.filter(v => {
+			const p = posOf(v);
+			return Number.isFinite(p.x) && Number.isFinite(p.y) && Math.hypot(p.x - x, p.y - y) <= tol;
+		});
+		let vias: any[];
+		try { vias = await readVias(); } catch (err) {
+			return this.failViaMove(net, '读取过孔失败：' + (err instanceof Error ? err.message : String(err)), true);
+		}
+		const oldHits = hit(vias, ox, oy, 0.4);
+		const targetAlready = hit(vias, tx, ty, 0.4);
+		if (!oldHits.length) {
+			// 已移动（幂等重放）视为已写；否则找不到原孔必须中止（走线即将改到新孔位置）
+			if (targetAlready.length) return { applied: true };
+			return this.failViaMove(net, `未找到原过孔 (${msg.oldX},${msg.oldY})`, true);
+		}
+		if (targetAlready.some(v => !oldHits.includes(v))) {
+			return this.failViaMove(net, `目标位置 (${tx},${ty}) 已有同网过孔`, true);
+		}
+		const oldV = oldHits[0];
+		const oldId = String(oldV?.primitiveId ?? oldV?.id ?? '');
+		const hole = Number(oldV?.holeDiameter ?? oldV?.hole ?? msg.hole) || msg.hole;
+		const dia = Number(oldV?.diameter ?? oldV?.viaDiameter ?? msg.dia) || msg.dia;
+		if (!oldId) return this.failViaMove(net, `原过孔 (${msg.oldX},${msg.oldY}) 缺少图元 id`, true);
+		try { await this.api.deleteVias([oldId]); } catch { /* 由后续现读与恢复判定 */ }
+		try {
+			const newId = await this.api.createVia(net, tx, ty, hole, dia);
+			if (!newId) throw new Error('创建未返回图元 id');
+			const after = await readVias();
+			if (hit(after, ox, oy, 0.35).length) throw new Error('旧过孔仍存在');
+			if (!hit(after, tx, ty, 0.35).length) throw new Error('新过孔未落在目标位置');
+			this.touched.add(net);
+			return { applied: true };
+		} catch (err) {
+			const reason = err instanceof Error ? err.message : String(err);
+			// 回滚：删掉可能已建出的新孔 → 确认原位有孔（没有则按原参数重建）
+			let restored = false;
+			try {
+				const cur = await readVias();
+				const newIds = hit(cur, tx, ty, 0.35)
+					.filter(v => !hit([v], ox, oy, 0.35).length)
+					.map(v => String(v?.primitiveId ?? v?.id ?? '')).filter(x => !!x);
+				if (newIds.length) await this.api.deleteVias(newIds);
+				const again = await readVias();
+				if (hit(again, ox, oy, 0.35).length) {
+					restored = true;
+				} else {
+					const rid = await this.api.createVia(net, ox, oy, hole, dia);
+					const fin = await readVias();
+					restored = !!rid && hit(fin, ox, oy, 0.35).length > 0;
+				}
+			} catch { restored = false; }
+			return this.failViaMove(net, `移动过孔 (${msg.oldX},${msg.oldY}) → (${tx},${ty}) 失败：${reason}`, restored);
+		}
+	}
+
+	private failViaMove(net: string, error: string, restored: boolean): ApplyOutcome {
+		return this.onWriteFailed(`网络 ${net} 过孔移动`, [], { ok: false, model: [], verified: false, error, restored });
 	}
 
 	async applyRun(msg: RunMsg): Promise<ApplyOutcome> {

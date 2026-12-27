@@ -3,7 +3,7 @@
  *
  * 负责：
  *  - 参数弹窗（用户自定义布线参数）
- *  - 进度弹窗（实时日志 / 统计 / 手动停止）
+ *  - 进度弹窗（进度 / 统计 / 手动停止）
  *  - 驱动 TopologicalRouter（EDA 读写 + Worker 规划）
  */
 
@@ -11,9 +11,8 @@ import * as extensionConfig from '../extension.json';
 import { TopologicalRouter } from './router/topological-router';
 import { fetchDRCRules, deriveDefaultOptions, DRCRules } from './router/drc-rules';
 import { DialogBridge } from './ui/dialog-bridge';
-import { RROUTER_SOLVER, WASM_FALLBACK_TO_TS } from './router/solver-config';
 import { Logger } from './utils/logger';
-import { showInfo, showSuccess, showError, showWarning } from './utils/toast';
+import { showSuccess, showError, showWarning } from './utils/toast';
 import {
 	normalizeRouterOptions,
 	RouterUiOptions,
@@ -56,8 +55,8 @@ export class AutoRouterFacade {
 
 	/** 菜单入口：读取 DRC 默认值并打开参数弹窗 */
 	async openSettings(): Promise<void> {
-		// 扩展 console 日志：打开参数窗时就打印当前求解内核配置，一眼确认编译开关/回退状态
-		console.log(`[RRouter] [WASM] 打开参数窗：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}`);
+		// 扩展 console 日志：打开参数窗时打印当前求解内核配置（固定 WASM、无回退）
+		console.log('[RRouter] [WASM] 打开参数窗：求解内核固定为 WASM（无 TS 回退）');
 		if (this.busy) {
 			await this.showProgress();
 			return;
@@ -143,8 +142,7 @@ export class AutoRouterFacade {
 		this.pendingCancel = false;
 		this.lastOptions = options;
 		this.uiLang = await currentUiLang();
-		console.log(`[RRouter] [WASM] 布线启动：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}（v${extensionConfig.version}）`);
-		showInfo('橡皮筋自动布线：开始布线');
+		console.log(`[RRouter] [WASM] 布线启动：求解内核固定为 WASM（无 TS 回退）（v${extensionConfig.version}）`);
 
 		// 进度窗口已存在时直接复用（避免关闭重开导致运行中被 onBeforeClose 取消）
 		if (this.progressVisible && this.bridge.isOpen(PROGRESS_ID)) {
@@ -177,7 +175,7 @@ export class AutoRouterFacade {
 			}
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : String(err);
-			this.logger.error('布线失败: ' + msg);
+			// 错误日志已由 router.route() 的 onLog 输出一次，这里不重复写 console
 			showError('布线失败：' + msg);
 			this.bridge.send(PROGRESS_ID, { type: 'error', message: msg });
 		} finally {
@@ -201,16 +199,8 @@ export class AutoRouterFacade {
 					});
 				},
 				(message, level) => {
+					// 进度窗只保留进度/统计：日志写 console，不再 postMessage type:'log'
 					this.logLine(message, level);
-					if (this.shouldShowLogInDialog(message, level)) {
-						this.bridge.send(PROGRESS_ID, {
-							type: 'log',
-							level,
-							message,
-							time: Date.now(),
-						});
-					}
-					this.forwardSolverState(message);
 				},
 				(stats) => {
 					this.bridge.send(PROGRESS_ID, { type: 'stats', stats });
@@ -218,23 +208,6 @@ export class AutoRouterFacade {
 			);
 		}
 		return this.router;
-	}
-
-	/** 把求解内核状态同步到进度窗的常驻状态条（不受日志滚动/清空影响） */
-	private lastSolverState: { state: 'wasm' | 'failed' | 'ts'; fallbackAllowed: boolean } | null = null;
-	private forwardSolverState(message: string): void {
-		let state: 'wasm' | 'failed' | 'ts' | null = null;
-		if (message.includes('求解内核：已加载启用') || message.includes('求解内核已启用')) state = 'wasm';
-		else if (message.includes('求解内核：读不到') || message.includes('求解内核：加载失败') || message.includes('求解内核未启用')) state = 'failed';
-		else if (message.includes('求解内核：TS')) state = 'ts';
-		if (!state) return;
-		this.lastSolverState = { state, fallbackAllowed: state === 'wasm' ? true : WASM_FALLBACK_TO_TS };
-		this.sendSolverState();
-	}
-	/** 进度窗就绪/重开时补发最近一次内核状态（否则 begin 会把它覆盖回「检测中…」） */
-	private sendSolverState(): void {
-		if (!this.lastSolverState) return;
-		this.bridge.send(PROGRESS_ID, { type: 'solver', ...this.lastSolverState });
 	}
 
 	private beginMessage(options: RouterUiOptions): Record<string, unknown> {
@@ -255,13 +228,12 @@ export class AutoRouterFacade {
 				PROGRESS_ID,
 				'/iframe/progress.html',
 				372, // 原 620：收窄 40%，stats 改 3×2 网格
-				560,
+				// 去掉日志卡片、副标题移到统计下方后的紧凑高度（内容自然高度 ≈217px）
+				222,
 				'橡皮筋自动布线 · 进度',
 				{
 					onReady: (send) => {
 						send(this.beginMessage(options));
-						// 若路由已先把内核状态推进来（iframe 尚未就绪时丢失），补发一次
-						if (this.lastSolverState) send({ type: 'solver', ...this.lastSolverState });
 					},
 					onMessage: (msg) => {
 						if (msg.type === 'cancel') {
@@ -316,17 +288,4 @@ export class AutoRouterFacade {
 		else this.logger.info(message);
 	}
 
-	/**
-	 * 进度窗运行日志过滤：只把关键/汇总/告警发给弹窗，逐网/逐段/逐图元的
-	 * 过程日志只留在 console（用户要求：弹窗只保留必须的关键日志，减少刷屏）。
-	 * error / success 全保留；warn 去掉已知的过程性噪声；info 只保留白名单。
-	 */
-	private shouldShowLogInDialog(message: string, level: string): boolean {
-		if (level === 'error' || level === 'success') return true;
-		if (/^\[pad-debug\]|^\[段诊断\]|^\[拉紧诊断\]|^\[审计|^\[prof\]|^\[grid-debug\]|^\[via-|^\[neg\]|^\[bypass\]|^\[blockers\]|^\[lane\]|^\[bundle\]|^\[pf-zone\]|^\[ngrid\] .*(提交复核|撤回|回滚|预算见底)/.test(message)) return false;
-		if (/^网络 .*: .*未找到路径|^互检违规:|^撕毁 .* 重试$|^成组重布：.*(拆除|仍失败|重布 .* 失败)|^终检: 过孔|已清理网络 .* 的 .* 个残留图元|^画布核对|^写入 .* 个图元创建失败|^过孔兜底 .*：|^拥挤协商：|^PathFinder(\(zone\))? 第 |^拥挤协商第 |^净化 |^收尾剪枝 |^优化未采纳|^网络 .* 优化未采纳|^冲突消除：.*(总长|无改善)|^借道：|^hoist：|^网络 .* (由网格抢救布通|由网格兜底布通|通过过孔换层|走底层布通|换端点备选)|^净化 /.test(message)) return false;
-		if (level === 'warn') return true;
-		// info：只保留阶段/汇总/状态类关键日志
-		return /^\[耗时\]|DRC 规则|找到 \d+ 个网络|解析完成|静态障碍|铜层数|按设置排除|重新布线：已清理|已清理 \d+ 个网络的|规划引擎|求解内核|\[WASM\]|首轮快扫完成|轮结束|首轮快扫|尾部|撕毁重布|成组重布|最终优化|冲突消除：时间预算|形态优化|后处理：|段级重解：|重解未采纳|后处理失败|收尾|终审|终检|委托|DRC 复核|DRC 违规归属|混合修复|网络顺序（|补充 \d+ 个无网络焊盘|并排焊盘|静态世界剔除|\[ngrid\] (全局协商网格收尾|求解 )|清判|重解阶段|有 \d+ 次回写失败|已停止|已开始|参数：|回退到主线程|Web Worker|仅使用顶层|时间预算用尽|预算/.test(message);
-	}
 }

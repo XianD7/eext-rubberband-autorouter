@@ -18,7 +18,7 @@
 ## 主要特性
 
 - **三种布线引擎**：RRouter（插件自带，逐网拓扑布线）与 EDA 内置的 JRouter / HRouter，一键切换
-- **实时可见**：边布线边写入画布，进度、布通率、飞线布通率与运行日志实时刷新
+- **实时可见**：RRouter 边布线边写入画布，进度、布通率、飞线布通率与运行日志实时刷新；JRouter / HRouter 一次性调用内置引擎后统一拉紧圆润
 - **可随时停止**：停止或关闭进度窗只保留已写入的走线，不会破坏画布
 - **DRC 守门**：布线结果按当前 PCB 的 DRC 规则校验，宁可少布也不留间距违规
 - **单层优先**：优先同层走通，绕不过去才打孔换层；过孔按焊盘/走线实际形状校验间距
@@ -134,7 +134,7 @@ npm run build
 
 ## 开发
 
-面向开发者的架构、约束与调试说明见 [AGENTS.md](AGENTS.md)，求解内核 ABI 契约见 [docs/WASM-SOLVER-ABI.md](docs/WASM-SOLVER-ABI.md)，变更历史见 [CHANGELOG.md](CHANGELOG.md)。
+面向开发者的架构、约束与调试说明见 [AGENTS.md](AGENTS.md)，求解内核 ABI 契约见 [docs/wasm-solver-abi.md](docs/wasm-solver-abi.md)，变更历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ```bash
 npm install
@@ -146,7 +146,7 @@ npm test            # 运行 test/ 下全部测试
 npm run build:wasm  # 编译 WASM 求解内核（本机无 moon 工具链时跳过）
 ```
 
-技术栈：TypeScript + esbuild；几何规划在 Web Worker 中运行；核心可视图求解器支持 TypeScript 与 WASM（MoonBit 源码在 `wasm/`）两个内核，由 `src/router/solver-config.ts` 编译期开关选择。
+技术栈：TypeScript + esbuild + MoonBit WASM；几何规划在 Web Worker 中运行。可视图求解、拉紧、网格 A*、全局协商网格四组内核全部固定由 WASM 执行（MoonBit 源码在 `wasm/`，同一 `dist/rb-solver.wasm`），没有任何 TS 回退实现；TS 侧只保留编排、上游裁剪与下游复验。
 
 ## 许可证
 
@@ -291,7 +291,7 @@ No external service — install and go; it reads/writes the EasyEDA Pro canvas a
 
 ## Development
 
-Architecture, invariants and debugging notes for developers are in [AGENTS.md](AGENTS.md); the solver ABI contract is in [docs/WASM-SOLVER-ABI.md](docs/WASM-SOLVER-ABI.md); history is in [CHANGELOG.md](CHANGELOG.md).
+Architecture, invariants and debugging notes for developers are in [AGENTS.md](AGENTS.md); the solver ABI contract is in [docs/wasm-solver-abi.md](docs/wasm-solver-abi.md); history is in [CHANGELOG.md](CHANGELOG.md).
 
 ```bash
 npm install
@@ -303,7 +303,7 @@ npm test            # run all tests
 npm run build:wasm  # compile the WASM solver kernel (skipped when moon is not installed)
 ```
 
-Tech stack: TypeScript + esbuild; geometry planning runs in a Web Worker; the core visibility-graph solver supports two kernels — TypeScript and WASM (MoonBit source in `wasm/`) — selected by the compile-time switch in `src/router/solver-config.ts`.
+Tech stack: TypeScript + esbuild + MoonBit WASM; geometry planning runs in a Web Worker. The visibility-graph solver, tightening core, grid A* and global negotiated grid all run on WASM (MoonBit source in `wasm/`, shipped as one `dist/rb-solver.wasm`) with no TypeScript fallback; TypeScript keeps only orchestration, upstream pruning and downstream validation.
 
 ## License
 

@@ -52,11 +52,19 @@ function spawn(cmd, args) {
 import { drcAudit, jointAudit } from './audit-lib.mjs';
 
 const built = await esbuild.build({
-	entryPoints: [path.join(ROOT, 'src/router/planning-engine.ts')],
+	stdin: {
+		contents: `export * from './src/router/planning-engine.ts';
+export { initOfflineWasm } from './src/router/offline-wasm.ts';`,
+		resolveDir: ROOT, loader: 'ts', sourcefile: 'batch-entry.ts',
+	},
 	bundle: true, format: 'esm', write: false, platform: 'neutral',
 });
 (globalThis).__RB_VERBOSE__ = false;
 const mod = await import('data:text/javascript;base64,' + Buffer.from(built.outputFiles[0].text).toString('base64'));
+if (!(await mod.initOfflineWasm(new Uint8Array(fs.readFileSync(path.join(ROOT, 'wasm', 'rb-solver.wasm')))))) {
+	console.error('WASM 内核加载失败（wasm/rb-solver.wasm）');
+	process.exit(1);
+}
 
 const summary = [];
 let idx = 0;

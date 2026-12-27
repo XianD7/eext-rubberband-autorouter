@@ -1,7 +1,7 @@
 /**
  * WASM ABI blob 编解码测试
  *
- * ABI 契约见 docs/WASM-SOLVER-ABI.md。编解码是纯函数（无 EDA / 无 WASM 依赖），
+ * ABI 契约见 docs/wasm-solver-abi.md。编解码是纯函数（无 EDA / 无 WASM 依赖），
  * 可完全离线测试。
  */
 import {

@@ -1,8 +1,10 @@
-# WASM 求解器引擎开关 Implementation Plan
+# WASM 求解器引擎开关 Implementation Plan（历史计划）
+
+> **状态（2026-12-27）：已全部落地，且已超出原计划范围。** 四组内核（`rb_solve` / `rb_tw_*` / `rb_gr_*` / `rb_ng_*`）全部迁入 WASM 并固定使用，**没有任何 TS 回退**；原文提到的 `solver-config.ts`、`allowFallback`、TS 回退实现及四个 TS↔WASM 对拍测试均已删除；离线测试/脚本改经 `src/router/offline-wasm.ts` 注册 `wasm/rb-solver.wasm`。下文保留作历史设计与实施记录，涉及「回退 TS / solver-config / 对拍测试」的段落已过时。
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** 给橡皮筋布线器加一个 `engine: 'wasm'` 开关，把可视图最短路求解（切点图 + Dijkstra）交给外部编译的 WASM 模块执行；寻路与拉紧两条链自动复用同一注入点；WASM 缺失或单次求解失败时自动回退现有 TypeScript 实现，布线不中断。
+**Goal（历史）:** 给橡皮筋布线器加一个 `engine: 'wasm'` 开关，把可视图最短路求解（切点图 + Dijkstra）交给外部编译的 WASM 模块执行；寻路与拉紧两条链自动复用同一注入点；WASM 缺失或单次求解失败时自动回退现有 TypeScript 实现，布线不中断。（最终实现：四组内核固定 WASM、无回退。）
 
 **Architecture:** 在 `visibility-router.ts` 的核心求解器 `solveMulti` 之前开一个**可注入的求解器钩子**（`setPathSolver`）。WASM 实现通过 `src/router/wasm-solver.ts` 注册到这个钩子。Worker 侧在收到主线程传来的 `.wasm` 字节后实例化模块并注册；主线程用 `eda.sys_FileSystem.getExtensionFile('dist/rb-solver.wasm')` 读字节（扩展沙箱内 `fetch` 被禁用、XHR 不可用，这是唯一可行路径），`postMessage` 转给 Worker。TS 侧保留全部策略（裁剪、走廊、校验、回退），WASM 只承担 O(n²) 的切点图构建与 Dijkstra —— 实测占单次求解 70~90% 的热点。
 
@@ -49,7 +51,7 @@
 | `src/types/router-params.ts`（改） | `engine` 枚举加 `'wasm'`。 |
 | `iframe/params.html`（改） | 参数窗加「WASM」引擎单选项。 |
 | `config/esbuild-prod.ts`（改） | 构建后若存在 `dist/rb-solver.wasm` 则确保它在 `dist/`（供打包）。 |
-| `docs/WASM-SOLVER-ABI.md`（新建） | ABI 契约文档，MoonBit 侧实现照此文档写。 |
+| `docs/wasm-solver-abi.md`（新建） | ABI 契约文档，MoonBit 侧实现照此文档写。 |
 | `test/wasm-abi-test.ts`（新建） | blob 编解码往返测试。 |
 | `test/wasm-solver-test.ts`（新建） | 假模块注入测试：注册、调用、回退。 |
 | `test/routing-wasm-parity-test.ts`（新建） | 对拍测试：TS vs 真 WASM（无 `wasm/rb-solver.wasm` 时整体跳过）。 |
@@ -60,7 +62,7 @@
 
 ## ABI 契约（MoonBit 侧实现依据）
 
-完整规范见 `docs/WASM-SOLVER-ABI.md`（Task 1 产出）。摘要：
+完整规范见 `docs/wasm-solver-abi.md`（Task 1 产出）。摘要：
 
 WASM 模块**必须**导出以下 6 个函数，参数与返回值只用 `i32`：
 
@@ -226,7 +228,7 @@ moon build --target wasm --release
 **Files:**
 - Create: `src/router/wasm-abi.ts`
 - Create: `test/wasm-abi-test.ts`
-- Create: `docs/WASM-SOLVER-ABI.md`
+- Create: `docs/wasm-solver-abi.md`
 
 - [ ] **Step 1: 写失败测试 `test/wasm-abi-test.ts`**
 
@@ -234,7 +236,7 @@ moon build --target wasm --release
 /**
  * WASM ABI blob 编解码测试
  *
- * ABI 契约见 docs/WASM-SOLVER-ABI.md。编解码是纯函数（无 EDA / 无 WASM 依赖），
+ * ABI 契约见 docs/wasm-solver-abi.md。编解码是纯函数（无 EDA / 无 WASM 依赖），
  * 可完全离线测试。
  */
 import {
@@ -372,7 +374,7 @@ Expected: FAIL —— `Cannot find module '../src/router/wasm-abi'`
 /**
  * WASM 求解器 ABI —— 二进制 blob 的编解码（纯函数，无 EDA / 无 WASM 依赖）
  *
- * 契约全文见 docs/WASM-SOLVER-ABI.md。本文件是契约的**可执行副本**：
+ * 契约全文见 docs/wasm-solver-abi.md。本文件是契约的**可执行副本**：
  * 任何一方改了布局，这里与文档都要同步改。
  *
  * 单位 mil；Y 轴向上（EDA 画布坐标）；弧 startAngle 为 atan2 角，
@@ -537,7 +539,7 @@ export function unpackSolveResult(bytes: Uint8Array): SolveResult {
 Run: `npx tsx test/wasm-abi-test.ts`
 Expected: PASS —— 输出 `wasm-abi-test: 全部通过`
 
-- [ ] **Step 5: 写 `docs/WASM-SOLVER-ABI.md`**
+- [ ] **Step 5: 写 `docs/wasm-solver-abi.md`**
 
 内容必须逐字包含以下五节（MoonBit 侧照此实现；本文件是契约的唯一权威副本）：
 
@@ -613,7 +615,7 @@ Expected: PASS —— 输出 `wasm-abi-test: 全部通过`
 - [ ] **Step 6: 提交**
 
 ```bash
-git add src/router/wasm-abi.ts test/wasm-abi-test.ts docs/WASM-SOLVER-ABI.md
+git add src/router/wasm-abi.ts test/wasm-abi-test.ts docs/wasm-solver-abi.md
 git commit -m "feat: 定义 WASM 求解器 ABI 契约与 blob 编解码"
 ```
 
@@ -1008,7 +1010,7 @@ Expected: FAIL —— `Cannot find module '../src/router/wasm-solver'`
  * WASM 求解器封装
  *
  * 职责：把外部 WASM 模块包装成一个 `PathSolver`，交给 visibility-router 的注入点。
- * 契约见 docs/WASM-SOLVER-ABI.md。
+ * 契约见 docs/wasm-solver-abi.md。
  *
  * 失败哲学：**WASM 侧的任何异常都不许中断布线** —— 加载失败返回 null
  * （调用方继续用 TS 实现），单次求解失败返回 ok=false（调用方回退 TS 实现）。
@@ -1508,7 +1510,7 @@ git commit -m "feat: 编译期开关决定 RRouter 用 TS 还是 WASM 求解内�
 /**
  * TS ↔ WASM 求解器对拍
  *
- * 依赖真实产物 wasm/rb-solver.wasm（由 MoonBit 侧按 docs/WASM-SOLVER-ABI.md 编译）。
+ * 依赖真实产物 wasm/rb-solver.wasm（由 MoonBit 侧按 docs/wasm-solver-abi.md 编译）。
  * 该文件不存在时整体跳过（不是失败）—— 引擎本体是跨语言交付物，不在 TS 仓库内。
  *
  * 对拍口径：同一批输入，TS 的 routeBetweenEndpoints 与 WASM 的结果逐图元比对
@@ -1587,7 +1589,7 @@ function makeCases(): Array<{ name: string; src: any[]; dst: any[]; obs: RBObsta
 async function main(): Promise<void> {
 	if (!fs.existsSync(WASM_PATH)) {
 		console.log(`\n跳过：未找到 ${WASM_PATH}`);
-		console.log('（用 MoonBit 按 docs/WASM-SOLVER-ABI.md 编译出 wasm/rb-solver.wasm 后重跑本测试）');
+		console.log('（用 MoonBit 按 docs/wasm-solver-abi.md 编译出 wasm/rb-solver.wasm 后重跑本测试）');
 		return;
 	}
 	const bytes = new Uint8Array(fs.readFileSync(WASM_PATH));
@@ -1643,7 +1645,7 @@ git commit -m "test: TS↔WASM 求解器对拍（无 .wasm 产物时跳过）"
 ```ts
 	} else {
 		await ctx.rebuild();
-		// WASM 求解器产物（由 MoonBit 侧按 docs/WASM-SOLVER-ABI.md 编译）：
+		// WASM 求解器产物（由 MoonBit 侧按 docs/wasm-solver-abi.md 编译）：
 		// 存在则随扩展包发布，engine=wasm 可用；不存在时引擎自动回退 RRouter。
 		const wasmOut = path.resolve(process.cwd(), 'dist', 'rb-solver.wasm');
 		if (fs.existsSync(wasmOut)) {
@@ -1668,7 +1670,7 @@ git commit -m "test: TS↔WASM 求解器对拍（无 .wasm 产物时跳过）"
 `dist/rb-solver.wasm` 执行 —— 上游的管道/走廊裁剪与下游的净距复验仍在插件侧，
 保证判定口径一致。
 
-- 该 .wasm 由外部（如 MoonBit）按 [`docs/WASM-SOLVER-ABI.md`](docs/WASM-SOLVER-ABI.md) 编译；
+- 该 .wasm 由外部（如 MoonBit）按 [`docs/wasm-solver-abi.md`](docs/wasm-solver-abi.md) 编译；
 - 插件用 `eda.sys_FileSystem.getExtensionFile` 从扩展安装目录读取它
   （扩展沙箱内 `fetch()` 被客户端禁用、XHR 不可用，这是唯一可行路径）；
 - 找不到文件、或单次求解失败时，**自动回退插件自带的 TS 求解器**，布线不中断。
@@ -1703,7 +1705,7 @@ git commit -m "docs: WASM 引擎说明 + 修正 AGENTS.md 过时的算法与结�
 
 本计划完成后，MoonBit 侧只需要：
 
-1. 读 `docs/WASM-SOLVER-ABI.md`（唯一权威契约）
+1. 读 `docs/wasm-solver-abi.md`（唯一权威契约）
 2. 按契约实现 5 个导出函数（输入 blob → 切点图 + Dijkstra → 输出 blob）
 3. 语义参照 `src/router/visibility-router.ts` 的 `solveMulti()` 与
    `src/router/rubberband-engine.ts` 的 `getTangents()`

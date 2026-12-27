@@ -337,7 +337,10 @@ export function buildFixtures(B: Any): Fixture[] {
 		out.push({
 			id: 'l-via-two-layers', title: 'net with a via: 15mil top part + 10mil bottom part, foreign pad on each layer',
 			board, nets: [{ name: 'V', prims: [...poly('V', 1, 15, top), ...poly('V', 2, 10, bot)] }], vias: [via],
-			taut: tautLength([100, 200], [400, 400], [disc(300, 310, 15 + RULE + 7.5)]) + tautLength([400, 400], [700, 600], [disc(550, 500, 15 + RULE + 5)]),
+			// 过孔位置可被阶段 1.5 挪动：解析下限取「过孔可在两层障碍之间自由选点」的最短总长
+			// （固定 (400,400) 为 725.4；自由选点最优约 (586,527) → 721.38，网格 1mil 采样）。
+			taut: 721.376,
+			note: 'via position is optimized by tighten stage 1.5',
 		});
 	}
 	// m1/m2/n1/n2: "stuck" runs found by fuzzing the pre-fix code (it adopts nothing, or leaves slivers and kinks):

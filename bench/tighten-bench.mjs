@@ -94,7 +94,7 @@ async function evaluate(label, board, nets, vias, code, mod) {
 	const connDiff = M.connectivityDiff(before.conn, after.conn);
 	const widths = M.widthsPreserved(M.toNets(nets, (n, p) => p.width), M.toNets(p1.nets, (n, p) => p.width));
 	log(`  pass1 ${p1.wallMs}ms: reported ${p1.runsReported}/${p1.runs.length} runs, changed ${p1.runsChanged}, len ${r1(after.lengthMil)}`);
-	const p2 = await B.tightenPass({ code, board, nets: p1.nets, vias, world: opts.world, timeoutMs: opts.timeoutMs });
+	const p2 = await B.tightenPass({ code, board, nets: p1.nets, vias: p1.vias ?? vias, world: opts.world, timeoutMs: opts.timeoutMs });
 	if (p2.error) throw new Error(`worker error (pass 2): ${p2.error}`);
 	if (p2.failure) { failures.push(`[${label}] pass 2: ${p2.failure}`); log(`  FAIL: ${p2.failure}`); }
 	const after2 = measure(mod, board, p2.nets, vias);

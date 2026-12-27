@@ -2,13 +2,14 @@
 
 > 嘉立创EDA专业版扩展 · 拓扑橡皮筋自动布线
 > 本文档覆盖当前全部功能点与近期新增的需求/策略，供后续维护与 AI 协作开发对齐口径。
-> 更新：2026-10-23（v0.0.82）
+> 更新：2026-12-27（v0.1.0）
 
 ## 1. 产品定位
 
 在嘉立创EDA专业版内一键完成 PCB 自动布线：基于可视图 Dijkstra 的橡皮筋算法，
 输出「中心到中心最短路 + 绕障圆弧拉紧」的走线，目标布通率 ≥95%、DRC 零违规、
-拐角 G1 连续（切线圆角过渡）。
+拐角 G1 连续（切线圆角过渡）。核心几何算法已逐步迁入 MoonBit WASM 内核
+（`dist/rb-solver.wasm`），TS 侧保留编排、上游裁剪、下游复验与回退路径。
 
 ## 2. 布线引擎（src/router/planning-engine.ts）
 
@@ -44,7 +45,17 @@
   改走 `rowEscapeRoute`：沿排法向冲出引脚区（长度 ≈ 焊盘包络 + 间距余量）再交最短路；
 - 冲出段与路径的拐点做 G1 切线圆角（fanoutFillet，R ≤ 线宽×3）；出线本就垂直的直连保持原样。
 
-### 2.4 完整性/合法性保障
+### 2.4 外部引擎委托（JRouter / HRouter）
+- 清空画布既有布线后，**只调用一次** `eda.pcb_Document.autoRouting`（不再多轮导入/二分重试）；
+  调用期间临时给 `eda` 门面的 `getAutoRoutingUserConfig` 补上
+  `iterationCount: 1 / routingDuration: 1`（API 路径会丢掉这两个键并回落成 30 轮，
+  实测 diptrace 58 网 JRouter 355s → 14s），调用结束立即还原；
+- 读回布线结果按 `failedNets` 统计，DRC 连接校验复核；
+- 布线结束后统一调用 `tightenExistingRouting`（只拉紧本次已布网络）做拉紧 + 圆角并回写，
+  返回模型段数/过孔数用于进度窗统计；
+- 实时进度窗显示调用耗时活动提示；取消/关窗协同终止拉紧与内置布线流程。
+
+### 2.5 完整性/合法性保障
 - **无网络焊盘 DRC 避让**：`collectPads` 补齐 NC 脚/安装孔/屏蔽框脚等空网焊盘（net=''），
   只进 allPads 当障碍不进 padMap；走线与过孔照查间距（实测 0mil 踩线 17→0）。
 - **POLYGON 焊盘归一化**：顶点数组 → 质心回零 → 最长边主轴 → 轴对齐包围盒 + 旋转，
@@ -57,7 +68,19 @@
 - **快照回滚不净损失**：所有拆网动作（撕毁/成组/驱逐/冲突消除）先快照原走线与过孔，
   失败即恢复并重新注册过孔障碍与 routedEdges。
 
-## 3. 性能（visibility-router.ts / planning-engine.ts）
+## 3. 性能（visibility-router.ts / planning-engine.ts / WASM 内核）
+
+- **WASM 内核**（同一 `dist/rb-solver.wasm`，四组 ABI 共用 4MB/8MB 缓冲）：
+  - `rb_solve`：可视图切点图 + Dijkstra；
+  - `rb_tw_*`：拉紧核心（精确世界 / 校验 / 拓扑点与松弛 / 切线圆弧渲染 / 圆角 /
+    tightenChain / tightenCandidate）；
+  - `rb_gr_*`：网格 A* / Lazy Theta* 兜底；
+  - `rb_ng_*`：全局协商网格（PathFinder 式多网协商）。
+  四组内核全部固定 WASM，没有任何 TS 回退：未加载/输入不合法/单次失败一律判无解（或本次不采纳）。
+  原 TS 回退实现（`solveMulti`、`gridRouteCore`、`negotiatedGridRoute`、`tightenChain`/`tightenCandidate`）
+  与 TS↔WASM 对拍测试已删除；离线测试/脚本通过 `src/router/offline-wasm.ts` 注册内核。
+- **弧长参数化一致性**：WASM 弧步进按 `sign(sweep)·s/r` 推进角度（与 TS `primAt` 一致），
+  修复扫角≠±1 时候选贴边弧被误判造成顶层走线无法拉紧的问题。
 
 - **圆对距离截断**（2026-10-23）：x 序扫描，相距 > r1+r2+800mil 的圆对不建公切线
   （实测公切线构建占单次求解 70~90%，Dijkstra≈0；同时消除横穿空地的长切线大斜线）。
@@ -72,10 +95,13 @@
 
 ## 4. UI / 交互（iframe/ + src/ui/）
 
-- **参数弹窗**（params.html）：布线设置双栏、网络顺序策略、DRC 参数（线宽/间距）覆盖、
-  排除网络、ripupRounds（默认 5）。
-- **进度弹窗**（progress.html）：实时布通率（飞线口径 = 焊盘级 MST 完成度）、逐网日志、
+- **参数弹窗**（params.html，372×600）：设置 / 布线网络双 tab；flex 纵向布局保证
+  error-bar 显隐与切换 JRouter/HRouter（隐藏 RRouter 专属行）时底部三按钮位置固定。
+- **进度弹窗**（progress.html，372×222 紧凑布局）：实时布通率（飞线口径 = 焊盘级 MST 完成度）、
+  统计卡片、阶段/动态文案独立一行置于统计下方，底部按钮固定（停止隐藏时右侧按钮不位移）；
   「关闭窗口」按钮**全程常显**（关窗不取消布线，2026-10-23 需求）、停止布线即时生效。
+- **拉紧弹窗**（tighten.html，228×148）：进度卡片（百分比/阶段/进度条）、统计行、
+  底部独立一行动态文案（超长省略 + title 全文）、固定底部停止/关闭按钮，窗口贴合内容无多余留白。
 - **Toast**：枚举口径 `ESYS_ToastMessageType.WARNING='warn'`（'warning' 是错值，背景色会退化）。
 - **弹窗定位**：openIFrame props 传 x/y（右侧贴边 + getViewportSize 视口居中）；
   已知 EDA 4.1.84 API bug：props.x/y 被客户端忽略（等修复，代码照常传，修复后自动生效）。
@@ -83,6 +109,12 @@
 ## 5. 部署与构建
 
 - 构建：`npm run build`（build:wasm → esbuild → package，不改版本号）→ `build/dist/*.eext` → EDA 手动导入；测试包用 `npm run build:dev`（版本号追加 `-月日时分`）。
+- WASM 产物：`wasm/rb-solver.wasm`（入库，供离线测试/脚本加载）同步到 `dist/rb-solver.wasm`（随包发布）；
+  MoonBit 源码在 `wasm/src/solver/`，`npm run build:wasm` 一键编译；无 `moon` 时跳过。
+- 已移除无生产引用的 TS 死代码（`drc-checker.ts` / `obstacle-bypasser.ts` /
+  `path-optimizer.ts` / `routing-orchestrator.ts` / `progress-manager.ts` /
+  `error-handler.ts`）与 `core-test.ts`，并移除未使用依赖 `delaunator`。
+- 测试：`npm test` 串行执行 `test/` 下 12 个 `*-test.ts`（WASM 内核回归不再用 TS 对拍）。
 - `.edaignore` 控制包内容（src/build/config/case/tmp/server/debug/scripts 等开发文件全部排除）。
 
 ## 6. 离线测试工具链（scripts/，2026-10-23 新增）

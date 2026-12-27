@@ -27,8 +27,10 @@ export { polygonToRect };
 const VIA_WALL_EXTRA = 1.2;
 
 import { buildExitCandidates, routePadEdge, stubFeasible, PadTerminal } from './edge-router';
-import { gridRoute, GridPrim } from './grid-router';
-import { negotiatedGridRoute, NGPad, NGStatic, NGFixed, NGSeg } from './negotiated-grid';
+import { gridRoute, GridPrim } from './wasm-grid';
+import { NGPad, NGStatic, NGFixed, NGSeg, NGRequest, NGResult } from './wasm-ngrid-abi';
+import { ngPadShapeFromRaw } from './wasm-ngrid-abi';
+import { getNgridWasm } from './wasm-ngrid';
 import { DRCRules, traceWidthForNet, viaSizeForNet, maxTraceWidth } from './drc-rules';
 import { SpatialGrid, ObstacleIndex } from './spatial-index';
 
@@ -448,8 +450,19 @@ export class PlanningEngine {
 	/** 板子铜层数（1 = 单面板，没有底层可用） */
 	private copperLayers = 2;
 	/** 全局协商网格求解器（测试可替换，用于构造失败/取消路径） */
-	private ngridSolver: typeof negotiatedGridRoute = negotiatedGridRoute;
-
+	/**
+	 * 协商网格求解入口：固定走 WASM rb_ng_*（输入含 shape 描述时）。
+	 * 未注册 WASM / 焊盘缺 shape / 超缓冲 / 非法输入一律返回 ok:false（无 TS 回退）。
+	 */
+	private ngridSolver: (req: NGRequest) => NGResult = (req) => {
+		const wa = getNgridWasm();
+		const r = wa ? wa.solve(req) : null;
+		if (r) return r;
+		return {
+			ok: false, reason: 'wasm-ngrid-unavailable',
+			routed: [], failed: [], escalated: [], iterations: 0, converged: false, expansions: 0,
+		};
+	};
 	/**
 	 * 出线额外余量（mil）：出线候选点在焊盘边界之外的额外外扩量。
 	 * 0 = 严格按「最短距离」出线（默认值），正值会让走线略微变长但更宽松。
@@ -2855,6 +2868,7 @@ export class PlanningEngine {
 				layers: this.padLayers(p),
 				extent: Math.max(this.padHalfExtent(p), p.radius, p.bodyRadius ?? 0, info.holeD / 2),
 				holeD: info.holeD,
+				shape: ngPadShapeFromRaw(info.shape),
 				dist: (x: number, y: number) => this.padCopperDistance(p, x, y),
 			};
 		});
@@ -2906,7 +2920,7 @@ export class PlanningEngine {
 		// 中止的结果不提交（见下方 checkCancelled 判断）
 		const prevCutoff = this.cutoff;
 		this.cutoff = Math.min(prevCutoff, this.planDeadline - 15_000);
-		let res: ReturnType<typeof negotiatedGridRoute>;
+		let res: NGResult;
 		try {
 			res = this.ngridSolver({
 				cell: Number.isFinite(cellEnv) && cellEnv > 0 ? cellEnv : 4,

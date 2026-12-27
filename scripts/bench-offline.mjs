@@ -66,6 +66,7 @@
  * Phase B AFTER state is built the way the main thread does: `tightenRun` with non-null prims replaces
  * that run; `netRewrite` replaces ALL runs of that net.
  *
+ * 所有阶段固定使用 wasm/rb-solver.wasm（求解内核无 TS 回退），脚本会自行加载并注册。
  * The script never touches src/ ; it bundles planning-worker.ts + planning-engine.ts with esbuild in
  * memory. Every run imports a fresh copy of the bundle (new module instance => no cross-run engine state).
  */
@@ -77,6 +78,7 @@ import { fileURLToPath } from 'url';
 import { drcAudit, jointAudit } from './audit-lib.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const wasmBytes = fs.readFileSync(path.join(ROOT, 'wasm', 'rb-solver.wasm'));
 const log = (...a) => console.error(...a);
 // engine code console.log()s under __RB_VERBOSE__ — keep stdout clean for the JSON document
 console.log = (...a) => console.error(...a);
@@ -157,6 +159,7 @@ function hashNets(nets, vias) {
 async function buildBundle() {
 	const contents = `
 		export * from './src/router/planning-engine.ts';
+		export { initOfflineWasm } from './src/router/offline-wasm.ts';
 		export { buildPolylineObstacle, buildPolygonObstacle } from './src/router/rubberband-engine.ts';
 		import './src/worker/planning-worker.ts';
 	`;
@@ -176,6 +179,12 @@ async function loadFresh() {
 	const code = bundleCode + `\n//# bench-instance ${++freshCounter}\n`;
 	const mod = await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 	return { mod, shim };
+}
+/** 给刚导入的 fresh bundle 实例装载 WASM 内核（求解/拉紧/网格/协商网格） */
+async function initModWasm(mod) {
+	if (typeof mod.initOfflineWasm !== 'function') throw new Error('bundle missing initOfflineWasm');
+	const ok = await mod.initOfflineWasm(new Uint8Array(wasmBytes));
+	if (!ok) throw new Error('WASM 内核加载失败（wasm/rb-solver.wasm）');
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -681,6 +690,7 @@ async function runPhaseA(board, util) {
 	let firstResult = null;
 	for (let i = 1; i <= opts.runs; i++) {
 		const { mod } = await loadFresh();
+		await initModWasm(mod);
 		const input = {
 			drc: clone(board.drc), allPads: clone(board.allPads), networks: clone(board.networks),
 			staticObstacles: buildStaticObstacles(mod, board, 'plan'), padShapes: clone(board.padShapes),
@@ -771,7 +781,15 @@ async function runPhaseB(label, board, nets, vias, util) {
 		const { mod: wmod, shim } = await loadFresh();
 		if (typeof shim.onmessage !== 'function') throw new Error('planning-worker did not install self.onmessage');
 		void wmod;
-		log(`[${label} ${i}/${opts.runs}] tightening ${runs.length} runs of ${nets.length} nets (world=${opts.tightenWorld}) ...`);
+		{
+			const ab = new Uint8Array(wasmBytes).buffer;
+			shim.messages.length = 0;
+			await shim.onmessage({ data: { type: 'init-wasm', bytes: ab } });
+			const ready = shim.messages.find(m => m.type === 'wasm-ready');
+			if (!ready || !ready.ok) throw new Error(`wasm init failed: ${ready?.error || 'no wasm-ready'}`);
+			shim.messages.length = 0;
+		}
+		log(`[${label} ${i}/${opts.runs}] tightening ${runs.length} runs of ${nets.length} nets (world=${opts.tightenWorld}, wasm=on) ...`);
 		const t0 = Date.now();
 		let timedOut = false;
 		const timer = setTimeout(() => { timedOut = true; shim.onmessage({ data: { type: 'cancel' } }); }, opts.tightenTimeoutMs);

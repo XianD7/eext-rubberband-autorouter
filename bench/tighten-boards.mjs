@@ -11,7 +11,9 @@
  * the worker output carries no width, the run's width is re-applied), vias = [{net,x,y,dia,hole}].
  */
 import * as esbuild from 'esbuild';
+import * as fs from 'fs';
 import * as path from 'path';
+import { fileURLToPath } from 'url';
 import { toNets } from './tighten-metrics.mjs';
 
 export function mulberry32(a) {
@@ -409,6 +411,7 @@ export async function buildBundle(root) {
 	const contents = `
 		export * from './src/router/planning-engine.ts';
 		export { buildPolylineObstacle, buildPolygonObstacle } from './src/router/rubberband-engine.ts';
+		export { initOfflineWasm } from './src/router/offline-wasm.ts';
 		import './src/worker/planning-worker.ts';
 	`;
 	const built = await esbuild.build({
@@ -423,8 +426,15 @@ let freshCounter = 0;
 export async function loadFresh(code) {
 	const shim = { messages: [], onmessage: undefined, postMessage(m) { shim.messages.push(m); } };
 	globalThis.self = shim;
-	const mod = await import('data:text/javascript;base64,' + Buffer.from(code + `\n//# tighten-instance ${++freshCounter}\n`).toString('base64'));
+	const mod = await import('data:text/javascript;base64,' + Buffer.from(code + `
+//# tighten-instance ${++freshCounter}
+`).toString('base64'));
 	if (typeof shim.onmessage !== 'function') throw new Error('planning-worker did not install self.onmessage');
+	if (typeof mod.initOfflineWasm === 'function') {
+		const wasmPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'wasm', 'rb-solver.wasm');
+		const ok = await mod.initOfflineWasm(new Uint8Array(fs.readFileSync(wasmPath)));
+		if (!ok) throw new Error('WASM 内核加载失败（wasm/rb-solver.wasm）');
+	}
 	return { mod, shim };
 }
 
@@ -525,8 +535,13 @@ export async function tightenPass({ code, board, nets, vias, world = 'clean', ti
 	const reported = new Set();
 	const override = new Map();
 	let done = null;
+	const viasOut = vias.map(v => ({ ...v }));
 	for (const m of shim.messages) {
-		if (m.type === 'tightenRun') { if (m.prims && m.prims.length) { cur.set(m.id, m.prims); reported.add(m.id); } }
+		if (m.type === 'viaMove') {
+			const hit = viasOut.find(v => v.net === m.net && Math.hypot(v.x - m.oldX, v.y - m.oldY) <= 0.8);
+			if (hit) { hit.x = m.x; hit.y = m.y; }
+		}
+		else if (m.type === 'tightenRun') { if (m.prims && m.prims.length) { cur.set(m.id, m.prims); reported.add(m.id); } }
 		else if (m.type === 'netRewrite') { if (m.prims && m.prims.length) override.set(m.net, m.prims); }
 		else if (m.type === 'tightenDone') done = m;
 	}
@@ -544,7 +559,7 @@ export async function tightenPass({ code, board, nets, vias, world = 'clean', ti
 	for (const r of runs) if (!override.has(r.net) && primsKey(cur.get(r.id)) !== primsKey(r.prims)) runsChanged++;
 	for (const net of override.keys()) runsChanged += runs.filter(r => r.net === net).length;
 	return {
-		nets: after, runs, done, messages: shim.messages, wallMs, timedOut, uncovered,
+		nets: after, vias: viasOut, runs, done, messages: shim.messages, wallMs, timedOut, uncovered,
 		runsReported: reported.size, runsChanged, rewrittenNets: [...override.keys()],
 		error: err ? String(err.message) : null,
 		missingDone: !done,

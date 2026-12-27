@@ -2,7 +2,7 @@
 /**
  * 编译 WASM 求解内核（MoonBit → wasm-linear-memory）
  *
- * 产物：wasm/rb-solver.wasm（仓库内，供对拍测试）→ 拷到 dist/rb-solver.wasm（随包发布）
+ * 产物：wasm/rb-solver.wasm（仓库内，供离线测试/脚本加载）→ 拷到 dist/rb-solver.wasm（随包发布）
  *
  * 开发机不一定装了 MoonBit 工具链：moon 不在 PATH 时打印跳过并以 0 退出，
  * 不阻塞 `npm run build`。工具链（moon 0.1.20261218 / moonc 1.0.0-rc3）下载：
@@ -21,7 +21,7 @@ const outDist = path.join(root, 'dist', 'rb-solver.wasm');
 
 const probe = spawnSync('moon', ['version'], { shell: true, encoding: 'utf8' });
 if (probe.error || probe.status !== 0) {
-	console.log('[build:wasm] 未找到 moon 工具链，跳过 WASM 求解内核编译（引擎回退 TS 求解器）');
+	console.log('[build:wasm] 未找到 moon 工具链，跳过 WASM 求解内核编译（沿用仓库内 wasm/rb-solver.wasm；引擎无 TS 回退）');
 	process.exit(0);
 }
 const build = spawnSync('moon', ['build', '--target', 'wasm', '--release'], {

@@ -1,13 +1,13 @@
 ///|
-/// ABI 导出层（唯一知道 ABI 长什么样的文件 —— 契约见 docs/WASM-SOLVER-ABI.md）
+/// ABI 导出层（唯一知道 ABI 长什么样的文件 —— 契约见 docs/wasm-solver-abi.md）
 ///
 /// 宿主把请求 blob 写进 in_buf（通过 rb_in_ptr()/rb_in_cap() 暴露），
 /// 调用 rb_solve()，再从 out_buf（rb_out_ptr()）读回结果 blob。
 /// 两侧缓冲区长期持有（不被 GC 回收 / 地址稳定），宿主每次调用重新取视图。
-let in_buf : FixedArray[Byte] = FixedArray::make(1024 * 1024, b'\x00')
+let in_buf : FixedArray[Byte] = FixedArray::make(4 * 1024 * 1024, b'\x00')
 
 ///|
-let out_buf : FixedArray[Byte] = FixedArray::make(4 * 1024 * 1024, b'\x00')
+let out_buf : FixedArray[Byte] = FixedArray::make(8 * 1024 * 1024, b'\x00')
 
 ///|
 /// FixedArray[Byte] 的 payload 指针（MoonBit >= 0.10.0：无 8 字节头）

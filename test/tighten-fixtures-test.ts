@@ -97,7 +97,8 @@ async function main(): Promise<void> {
 		const p1 = await B.tightenPass({ code, board, nets, vias, world, timeoutMs: 120000 });
 		if (p1.error) { assert(false, `worker 报错：${p1.error}`); continue; }
 		if (p1.failure) { assert(false, `拉紧未正常结束：${p1.failure}`); continue; }
-		const after = measure(board, p1.nets, vias);
+		const vias1 = p1.vias ?? vias;
+		const after = measure(board, p1.nets, vias1);
 		console.log(`  · 长度 ${f1(before.counts.lengthMil)} → ${f1(after.counts.lengthMil)}，弧 ${before.counts.arcs} → ${after.counts.arcs}，线 ${before.counts.lines} → ${after.counts.lines}，${p1.runs.length} 段 run，回写 ${p1.runsReported}，整网重布 ${p1.rewrittenNets.length}`);
 
 		// (1) 自由尖角
@@ -154,10 +155,10 @@ async function main(): Promise<void> {
 		}
 
 		// (5) 幂等
-		const p2 = await B.tightenPass({ code, board, nets: p1.nets, vias, world, timeoutMs: 120000 });
+		const p2 = await B.tightenPass({ code, board, nets: p1.nets, vias: vias1, world, timeoutMs: 120000 });
 		if (p2.error) { assert(false, `(5) 第二次拉紧 worker 报错：${p2.error}`); continue; }
 		if (p2.failure) { assert(false, `(5) 第二次拉紧未正常结束：${p2.failure}`); continue; }
-		const after2 = measure(board, p2.nets, vias);
+		const after2 = measure(board, p2.nets, p2.vias ?? vias1);
 		const dl = after2.counts.lengthMil - after.counts.lengthMil;
 		assert(Math.abs(dl) < 0.5, `(5) 二次拉紧长度变化 < 0.5mil：${f2(dl)}（改动 ${p2.runsChanged} 段）`);
 		const geo = M.sameGeometry(p1.nets, p2.nets, 0.01);

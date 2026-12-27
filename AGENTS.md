@@ -5,7 +5,7 @@
 
 ## 这是什么
 
-嘉立创 EDA 专业版扩展：PCB 自动布线 + 拉紧已有布线。纯 TypeScript，零外部服务。
+嘉立创 EDA 专业版扩展：PCB 自动布线 + 拉紧已有布线。TypeScript 编排 + MoonBit WASM 内核，零外部服务。
 当前版本见 `extension.json` 的 `version`：`npm run build` **不改版本号**（正式发布人工改）；
 测试包用 `npm run build:dev`，版本号自动追加 `-月日时分`（`-MMDDHHmm`，如 `0.1.0-12262355`），
 在打包时内存替换包内 `extension.json` / `dist/index.js` / iframe 占位符 / 文件名。
@@ -15,7 +15,7 @@
 | 能力 | 入口 | 主实现 |
 |---|---|---|
 | 开始布线（从零布通全板） | `src/index.ts` → `autoRoute()` | `PlanningEngine.plan()` |
-| 拉紧已有布线（拓扑保持的橡皮筋拉紧 + 圆角） | `src/index.ts` → `tightenExisting()` | `tighten-job.ts` → `tighten-core.ts` → `tighten-writeback.ts` |
+| 拉紧已有布线（拓扑保持的橡皮筋拉紧 + 圆角） | `src/index.ts` → `tightenExisting()` | `tighten-job.ts` → `tighten-core.ts`（WASM `rb_tw_*`）→ `tighten-writeback.ts` |
 
 两者共享几何原语库 `rubberband-engine.ts`；**拉紧的阶段 2/3 借用寻路的可视图求解器**
 （`solveRunSegment` / `rerouteNetMST` → `routeConnection`）。
@@ -28,36 +28,38 @@
 主线程（EDA 宿主）src/router/topological-router.ts   ← 唯一碰 eda.* API 的地方
   ├ 读 DRC / 焊盘 / 静态障碍 → 组装 PlanningInput
   ├ 逐网流式差量写入画布（同网合并 + 30ms 限速）
-  ├ J/H 委托：eda.pcb_Document.autoRouting → 回读几何 → 后处理 → 回写
+  ├ J/H 委托：eda.pcb_Document.autoRouting（**只调用一次**）→ tightenExistingRouting 拉紧圆润 → 回写
   └ 参数窗 / 进度窗（iframe/*.html + src/ui/dialog-bridge.ts，postMessage）
         │ 结构化克隆
         ▼
 Web Worker  src/worker/planning-worker.ts（构建期内联为 IIFE 字符串）
   └ PlanningEngine.plan()   纯几何、零 eda.* 依赖
-       ├ visibility-router   可视图 + Dijkstra（形态好：切线 + 绕行圆弧）
-       ├ grid-router         网格 A* / Lazy Theta*（可达性兜底）
-       ├ negotiated-grid     全局协商网格（PathFinder 式，多网同时让位）
+       ├ visibility-router   可视图 + Dijkstra（形态好：切线 + 绕行圆弧）← WASM rb_solve
+       ├ wasm-grid           网格 A* / Lazy Theta*（可达性兜底）← WASM rb_gr_*
+       ├ wasm-ngrid-abi      全局协商网格类型与 ABI（PathFinder 式，多网同时让位）← WASM rb_ng_*
        ├ edge-router         焊盘出线几何（出线候选 + 切线圆角）
+       ├ tighten-core        拉紧核心（世界/校验/拉紧/圆角）← WASM rb_tw_*
+       ├ tighten-job         拉紧编排（阶段 1.5 过孔位置优化）→ tighten-writeback
        └ spatial-index       纯加速索引（不改变任何判定结果）
 ```
 
-`src/router/solver-config.ts` 是**编译期开关**：`RROUTER_SOLVER: 'ts' | 'wasm'`
-决定 RRouter 内部用 TS 还是外部 WASM 求解内核。与界面上的「布线引擎选择」
-（RRouter / JRouter / HRouter，管的是「**谁来布**」）是不同层次，别混。
+RRouter 全部求解内核**固定为 WASM，没有任何 TS 回退**：未加载 / 输入非法 / 单次失败一律判无解或本次不采纳（原 `src/router/solver-config.ts` 已删除）。
+与界面上的「布线引擎选择」（RRouter / JRouter / HRouter，管的是「**谁来布**」）是不同层次，别混。
 
-WASM 求解内核的注入点在 `visibility-router.ts` 的 `solveMulti()` 内部
-（`setPathSolver`）：上游管道/走廊裁剪与下游净距复验仍留 TS，外部求解器只替换
-「切点图 + Dijkstra + 渲染」。寻路与拉紧的阶段 2/3 自动复用同一注入点
+WASM 内核全部打进同一个 `dist/rb-solver.wasm`，分四组 ABI 共用 `in_buf` / `out_buf`：
+`rb_solve`（可视图求解，注入点 `visibility-router.ts` 的 `solveMulti()` / `setPathSolver`）、
+`rb_tw_*`（拉紧核心，`wasm-tighten.ts`）、`rb_gr_*`（网格 A*，`wasm-grid.ts`）、
+`rb_ng_*`（协商网格，`wasm-ngrid.ts`）。上游管道/走廊裁剪与下游净距复验仍留 TS，
+WASM 只替换各内核的热点算法。寻路与拉紧的阶段 2/3 自动复用同一注入点
 （拉紧是独立 Worker 实例，拓扑路由在两条链上都做了 `tryInitWasm` 握手）。
-ABI 契约：`docs/WASM-SOLVER-ABI.md`；产物：`dist/rb-solver.wasm`（经
-`eda.sys_FileSystem.getExtensionFile` 读取，主线程 → postMessage → Worker；
-扩展沙箱内 fetch 被禁用、XHR 未定义，这是唯一可行路径）。
-找不到文件或单次求解失败时回退 TS 求解器（由 `WASM_FALLBACK_TO_TS` 控制是否允许回退，
-`setPathSolver(solver, { allowFallback })`）；对拍测试：`test/routing-wasm-parity-test.ts`。
+ABI 契约：`docs/wasm-solver-abi.md`；产物经 `eda.sys_FileSystem.getExtensionFile`
+读取，主线程 → postMessage → Worker（扩展沙箱内 fetch 被禁用、XHR 未定义，这是唯一可行路径）。
+四组内核均无 TS 回退：未加载 / 输入非法 / 单次失败直接判无解（或本次不采纳）。
+生产由 Worker `init-wasm` 注册；离线测试/脚本经 `src/router/offline-wasm.ts` 加载 `wasm/rb-solver.wasm` 注册四组内核。
 
 WASM 源码在 `wasm/`（MoonBit 工程，wasm-linear-memory 后端；`moon.pkg` 用
 `pkgtype(kind: "foreign_library")` + `export-memory-name: "memory"`）。改源码后
-`npm run build:wasm` 编译并把产物同步到 `wasm/rb-solver.wasm`（入库，供对拍测试）与
+`npm run build:wasm` 编译并把产物同步到 `wasm/rb-solver.wasm`（入库，供离线测试/脚本加载）与
 `dist/rb-solver.wasm`（构建产物，不入库）；`moon` 不在 PATH 时该脚本跳过不报错。
 `wasm/_build/` 已 gitignore。
 
@@ -66,8 +68,7 @@ WASM 源码在 `wasm/`（MoonBit 工程，wasm-linear-memory 后端；`moon.pkg`
 ## 核心不变量（改代码前必读）
 
 1. **算法是「可视图 + Dijkstra」，不是 Delaunay + A\***。
-   老文档与 README 里的 Delaunay 说法已过时；`delaunator` 依赖还挂在 `package.json`
-   但 `src/` 无任何 import。
+   网格 A* / 协商网格负责可达性兜底；`delaunator` 已从 `package.json` 移除。
 2. **误差预算链**（`tighten-core.ts`）：`WRITER_ERR = 0.1` → `MIN_MARGIN = 0.15` →
    `RENDER_MARGIN = 0.20`。依据是真机实测 EDA 口径偏差 0.058~0.119 mil。
    改任一环要顺链检查其余。
@@ -90,7 +91,7 @@ npm install
 npm run watch     # 监听构建
 npm run build     # build:wasm + esbuild + 打包 .eext（不改版本号）
 npm run build:dev # 测试打包：版本号追加 -月日时分
-npm run build:wasm # 编译 wasm/ 下的 MoonBit 求解器 → wasm/rb-solver.wasm + dist/（无 moon 则跳过）
+npm run build:wasm # 编译 wasm/ 下的 MoonBit 内核（求解/拉紧/网格/协商网格）→ wasm/rb-solver.wasm + dist/（无 moon 则跳过）
 npm run package   # 只打包
 npm test          # 串行跑 test/ 下全部 *-test.ts
 npx tsc --noEmit -p tsconfig.json   # 类型检查
@@ -98,13 +99,15 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 
 ## 测试
 
-- `test/` 下 **14 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
+- `test/` 下 **12 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
   WASM 相关：`wasm-abi-test.ts`（blob 编解码）、`wasm-solver-test.ts`（假模块注入）、
-  `routing-solver-hook-test.ts`（注入点 + 失败回退）、`routing-wasm-parity-test.ts`
-  （TS↔WASM 对拍；无 `wasm/rb-solver.wasm` 产物时整体跳过）。
+  `routing-solver-hook-test.ts`（注入点 + 失败判无解，无回退）、`routing-grid-test.ts`
+  （网格 WASM 回归）、`routing-twinpad-test.ts` / `routing-regress-test.ts`（整机/合成板回归）、
+  `tighten-core-test.ts`（拉紧世界/校验/拉紧链，WASM）。离线测试经
+  `initOfflineWasm()` 加载 `wasm/rb-solver.wasm`；原四个 TS↔WASM 对拍测试已随 TS 回退实现删除。
 - `test/tighten-eda-fake.ts`、`test/tighten-fixtures.ts` 是辅助模块，不是测试。
 - 命名对应关系：`routing-vis-test.ts` → 可视图，`routing-grid-test.ts` → 网格，
-  `routing-negotiated-test.ts` → 协商网格，`routing-index-test.ts` → 空间索引，
+  `routing-negotiated-test.ts` → 协商网格引擎提交路径，`routing-index-test.ts` → 空间索引，
   `tighten-core-test.ts` / `tighten-writeback-test.ts` → 拉紧内核与回写。
 - 新增测试放 `test/`，命名 `<主题>-test.ts`，用 `process.exit(1)` 表示失败。
 
@@ -175,12 +178,6 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 
 `tmp/` 是本机私有的：别提交、别依赖它存在。
 
-### 死代码：别当活路径参考
-
-以下文件**生产代码无任何 import**（只有测试引用），不要基于它们推断架构：
-
-`drc-checker.ts`、`obstacle-bypasser.ts`、`path-optimizer.ts`、`routing-orchestrator.ts`
-
 ### 实验开关
 
 约 70 个 `__RB_*__` 全局开关直接埋在生产代码里（`__RB_BUNDLE__` / `__RB_LANE_RESERVE__` /
@@ -194,8 +191,8 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 
 | 文档 | 内容 |
 |---|---|
-| `docs/PRD.md` | 功能与策略全景（管线阶段、层规则、DRC、性能、离线工具链、质量基线） |
-| `docs/superpowers/plans/2026-12-26-wasm-engine-switch.md` | WASM 求解内核接入计划（含 ABI 契约与 MoonBit 工程结构） |
+| `docs/prd.md` | 功能与策略全景（管线阶段、层规则、DRC、性能、离线工具链、质量基线） |
+| `docs/wasm-plan.md` | WASM 内核接入计划（含 ABI 契约与 MoonBit 工程结构） |
 | `README.md` | 用户向说明（安装、参数、FAQ） |
 | `CHANGELOG.md` | 变更历史 |
 | `bench/README.md` | 基准脚本用法与读数口径 |

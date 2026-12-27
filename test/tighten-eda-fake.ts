@@ -34,7 +34,7 @@ const d = (a: P, b: P): number => Math.hypot(a.x - b.x, a.y - b.y);
 export class FakeEda {
 	lines = new Map<string, FLine>();
 	arcs = new Map<string, FArc>();
-	vias: Array<{ net: string; x: number; y: number }> = [];
+	vias: Array<{ net: string; x: number; y: number; hole: number; dia: number; id: string }> = [];
 	private seq = 0;
 	creates = 0;
 	deletes = 0;
@@ -61,7 +61,37 @@ export class FakeEda {
 		}
 	}
 
-	addVia(net: string, x: number, y: number): void { this.vias.push({ net, x, y }); }
+	addVia(net: string, x: number, y: number, hole = 12, dia = 24): string {
+		const id = this.nid('V');
+		this.vias.push({ net, x, y, hole, dia, id });
+		return id;
+	}
+
+	createVia(net: string, x: number, y: number, hole: number, dia: number): string {
+		this.checkFault();
+		if (![x, y, hole, dia].every(Number.isFinite)) throw new Error('invalid number');
+		if (!net) throw new Error('via without net');
+		const id = this.nid('V');
+		this.vias.push({ net, x, y, hole, dia, id });
+		return id;
+	}
+
+	deleteVias(ids: string[]): boolean {
+		this.deletes++;
+		for (const id of ids) {
+			const i = this.vias.findIndex(v => v.id === id);
+			if (i >= 0) this.vias.splice(i, 1);
+		}
+		return true;
+	}
+
+	listVias(net?: string): any[] {
+		this.reads++;
+		if (this.failReads) throw new Error('read failure');
+		return this.vias.filter(v => net === undefined || v.net === net).map(v => ({
+			net: v.net, x: v.x, y: v.y, diameter: v.dia, holeDiameter: v.hole, primitiveId: v.id,
+		}));
+	}
 
 	/** 直接放一根线（不触发合并/拆分：模拟板上已有的铜） */
 	seedLine(net: string, layer: number, width: number, sx: number, sy: number, ex: number, ey: number): string {
@@ -161,6 +191,9 @@ export class FakeEda {
 			deleteArcs: async (ids) => this.deleteArcs(ids),
 			listLines: async (n) => this.listLines(n),
 			listArcs: async (n) => this.listArcs(n),
+			createVia: async (n, x, y, hole, dia) => this.createVia(n, x, y, hole, dia),
+			deleteVias: async (ids) => this.deleteVias(ids),
+			listVias: async (n) => this.listVias(n),
 		};
 	}
 

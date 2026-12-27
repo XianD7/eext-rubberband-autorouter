@@ -854,6 +854,57 @@ async function main(): Promise<void> {
 		assert(!lineEndpointsUsable({ startX: NaN, startY: 1, endX: 2, endY: 3 }), 'NaN → 不可用');
 	});
 
+	await describe('[5] 过孔移动回写（applyViaMove）', async () => {
+		const msg = { net: 'N', oldX: 100, oldY: 100, x: 150.04, y: 120.06, dia: 24, hole: 12 };
+		{
+			const f = new FakeEda();
+			f.addVia('N', 100, 100, 12, 24);
+			f.addVia('F', 300, 300, 12, 24);
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ });
+			const out = await wb.applyViaMove(msg);
+			const v = f.vias.find(q => q.net === 'N');
+			assert(out.applied === true, '成功：返回 applied');
+			assert(f.vias.filter(q => q.net === 'N').length === 1, '成功：同网仍只有一个过孔');
+			assert(!!v && Math.abs(v.x - 150) < 1e-9 && Math.abs(v.y - 120.1) < 1e-9, `成功：过孔落在 0.1mil 网格目标位（实得 ${v?.x},${v?.y}）`);
+			assert(v?.dia === 24 && v?.hole === 12, '成功：孔径/铜环保持原值');
+			assert(f.vias.some(q => q.net === 'F' && q.x === 300 && q.y === 300), '成功：异网过孔不动');
+			assert(!wb.halted, '成功：不中止');
+		}
+		{
+			const f = new FakeEda();
+			f.addVia('N', 100, 100, 12, 24);
+			f.failAt = f.creates + 1;
+			const logs: string[] = [];
+			let halted = 0;
+			const wb = new TightenWriteback(f.api(), [], (m) => logs.push(m), () => { halted++; });
+			const out = await wb.applyViaMove(msg);
+			const v = f.vias.find(q => q.net === 'N');
+			assert(out.applied === false && out.rolledBack === true, '建新失败：返回 rolledBack');
+			assert(!!v && Math.abs(v.x - 100) < 1e-9 && Math.abs(v.y - 100) < 1e-9, '建新失败：原过孔已重建原位');
+			assert(f.vias.filter(q => q.net === 'N').length === 1, '建新失败：不留多余过孔');
+			assert(wb.halted && halted === 1, '建新失败：进入中止态并回调 onHalt');
+			const out2 = await wb.applyViaMove({ ...msg, x: 200, y: 200 });
+			assert(out2.ignored === true, '中止后：后续 viaMove 被忽略');
+		}
+		{
+			const f = new FakeEda();
+			f.addVia('N', 100, 100, 12, 24);
+			f.addVia('N', 150, 120, 12, 24);
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ });
+			const out = await wb.applyViaMove(msg);
+			assert(out.applied === false && wb.halted, '目标已有同网过孔：拒绝并中止');
+			assert(f.vias.some(q => q.x === 100 && q.y === 100), '目标冲突：原过孔保留');
+			assert(f.vias.length === 2, '目标冲突：不增删过孔');
+		}
+		{
+			const f = new FakeEda();
+			f.addVia('N', 150, 120, 12, 24);
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ });
+			const out = await wb.applyViaMove(msg);
+			assert(out.applied === true && !wb.halted, '幂等重放：目标已有孔且原位无孔 → applied');
+		}
+	});
+
 	await describe('SerialQueue：严格按到达顺序串行', async () => {
 		const q = new SerialQueue();
 		const order: string[] = [];

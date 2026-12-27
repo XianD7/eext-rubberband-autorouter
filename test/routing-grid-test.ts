@@ -6,8 +6,11 @@
  * 不同窗口尺寸背靠背重复调用（捕捉缓冲池陈旧数据）/ 可达性预检 A/B 对照。
  */
 
-import { gridRoute, gridStats, GridRouteRequest, GridRouteResult } from '../src/router/grid-router';
+import { gridRoute, gridStats, GridRouteRequest, GridRouteResult } from '../src/router/wasm-grid';
 import type { RBObstacle } from '../src/router/rubberband-engine';
+import * as fs from 'fs';
+import * as path from 'path';
+import { initOfflineWasm } from '../src/router/offline-wasm';
 
 let passed = 0;
 let failed = 0;
@@ -72,6 +75,8 @@ function pathLen(r: GridRouteResult): number {
 }
 
 (async () => {
+	const wasmOk = await initOfflineWasm(new Uint8Array(fs.readFileSync(path.resolve(process.cwd(), 'wasm', 'rb-solver.wasm'))));
+	if (!wasmOk) { console.error('WASM 加载失败'); process.exit(1); }
 	await describe('空场直连', async () => {
 		const r = await gridRoute(baseReq({ layers: [1] }));
 		assert(r.ok, '空场：成功');
@@ -177,122 +182,6 @@ function pathLen(r: GridRouteResult): number {
 			assert(fp(await gridRoute(fields[k])) === first[k], `重复调用 #${k} 结果一致（正序）`);
 		}
 		assert(first.some(s => s.startsWith('{"ok":true')), '随机场中至少有成功样本');
-	});
-
-	await describe('可达性预检 A/B（随机障碍场）', async () => {
-		const rnd = rng(20240607);
-		let nOk = 0, nFail = 0, mismatch = 0, total = 0, eagerHits = 0;
-		const t0 = Date.now();
-		for (let k = 0; k < 36; k++) {
-			const obs: RBObstacle[] = [];
-			const n = 10 + Math.floor(rnd() * 70);
-			for (let i = 0; i < n; i++) {
-				const o = rnd() < 0.7
-					? circle(rnd() * 360 - 20, rnd() * 160 - 80, 6 + rnd() * 18, { layer: rnd() < 0.6 ? 1 + Math.floor(rnd() * 2) : undefined })
-					: capsule(rnd() * 360 - 20, rnd() * 160 - 80, rnd() * 360 - 20, rnd() * 160 - 80, 4 + rnd() * 8, { layer: rnd() < 0.6 ? 1 + Math.floor(rnd() * 2) : undefined });
-				if (rnd() < 0.1) o.net = 'N';
-				obs.push(o);
-			}
-			// 一部分场景把终点围住（含部分缺口），触发「不可达」
-			if (k % 3 === 0) {
-				const gap = rnd() < 0.5 ? -1 : Math.floor(rnd() * 12);
-				for (let a = 0; a < 12; a++) {
-					if (a === gap) continue;
-					const ang = a * Math.PI / 6;
-					obs.push(circle(340 + 36 * Math.cos(ang), 36 * Math.sin(ang), 14, k % 2 ? undefined : { layer: 1 }));
-				}
-			}
-			const req = baseReq({
-				src: { x: 0, y: 0 }, dst: { x: 340, y: 0 },
-				obstacles: obs, layers: [1, 2],
-				cell: k % 2 ? 8 : 5,
-				viaExtraMil: k % 4 === 1 ? 5 : 0,
-				srcPad: { x: 0, y: 0, r: 10, viaKeepoutR: 18 },
-				dstPad: { x: 340, y: 0, r: 10, viaKeepoutR: 18 },
-				srcPadLayers: k % 5 === 0 ? [1, 2] : [1],
-				dstPadLayers: k % 7 === 0 ? [1, 2] : [1],
-				srcStubs: k % 6 === 0 ? [{ x: 14, y: 4 }, { x: 14, y: -6 }] : undefined,
-				dstStubs: k % 6 === 3 ? [{ x: 326, y: 5 }] : undefined,
-				penaltyObstacles: k % 8 === 2 ? obs.slice(0, 6).map(o => ({ ...o, net: 'P' + o.id })) : undefined,
-				viaInPad: k % 9 === 0,
-			});
-			setPrecheck('off');
-			const a = await gridRoute(req);
-			setPrecheck('eager');
-			const b = await gridRoute(req);
-			setPrecheck('default');
-			const c = await gridRoute(req);
-			total++;
-			if (fp(a) !== fp(b) || fp(a) !== fp(c)) {
-				mismatch++;
-				console.error(`    场景 ${k}: 预检 关/急切/默认 结果不同 ok ${a.ok}/${b.ok}/${c.ok}`);
-			}
-			if (!a.ok && b.debug?.startsWith('no-path(unreachable)')) eagerHits++;
-			if (a.ok) nOk++; else nFail++;
-		}
-		assert(mismatch === 0, `预检 关/急切/默认 ${total} 个场景结果一致`);
-		assert(eagerHits > 3, `急切模式确实以「不可达」提前返回（${eagerHits} 次）`);
-		assert(nOk > 5 && nFail > 5, `成功/失败样本均衡（ok=${nOk} fail=${nFail}）`);
-		assert(Date.now() - t0 < 4000, `耗时 ${Date.now() - t0}ms < 4s`);
-	});
-
-	await describe('LOS 清距跳采样 A/B（__RB_GRID_LOSFAST__ 0 / 1 / 2 自检）', async () => {
-		const g = globalThis as unknown as { __RB_GRID_LOSFAST__?: number; __RB_GRID_LOSFAST_STATS__?: { cmp: number; bad: number } };
-		const rnd = rng(31337);
-		let total = 0, mismatch = 0, nOk = 0;
-		const t0 = Date.now();
-		g.__RB_GRID_LOSFAST_STATS__ = { cmp: 0, bad: 0 };
-		for (let k = 0; k < 40; k++) {
-			const dense = k % 2 === 0;
-			const nLayers = k % 3 === 0 ? 1 : 2;
-			const cell = [4, 5, 8, 12][k % 4];
-			const span = 500 + Math.floor(rnd() * 900);          // 长线穿空场
-			const hgt = 150 + Math.floor(rnd() * 250);
-			const obs: RBObstacle[] = [];
-			const n = dense ? 60 + Math.floor(rnd() * 140) : 3 + Math.floor(rnd() * 12);
-			for (let i = 0; i < n; i++) {
-				const lay = nLayers === 1 ? 1 : (rnd() < 0.5 ? 1 + Math.floor(rnd() * 2) : undefined);
-				const x = rnd() * (span + 40) - 20, y = (rnd() - 0.5) * hgt * 2;
-				obs.push(rnd() < 0.7
-					? circle(x, y, 4 + rnd() * (dense ? 14 : 30), { layer: lay })
-					: capsule(x, y, x + (rnd() - 0.5) * 200, y + (rnd() - 0.5) * 200, 3 + rnd() * 8, { layer: lay }));
-			}
-			// 偶发整墙 + 缺口，逼出绕行/过孔
-			if (k % 5 === 1) {
-				const gy = (rnd() - 0.5) * hgt;
-				for (let y = -hgt * 2; y <= hgt * 2; y += 8) {
-					if (Math.abs(y - gy) < 24) continue;
-					obs.push(circle(span / 2, y, 8, nLayers === 1 ? { layer: 1 } : {}));
-				}
-			}
-			const req = baseReq({
-				src: { x: 0, y: 0 }, dst: { x: span, y: (rnd() - 0.5) * hgt },
-				obstacles: obs, layers: nLayers === 1 ? [1] : [1, 2],
-				cell, viaExtraMil: k % 4 === 1 ? 5 : 0,
-				srcPad: { x: 0, y: 0, r: 10, viaKeepoutR: 18 },
-				dstPad: { x: span, y: 0, r: 10, viaKeepoutR: 18 },
-				srcPadLayers: [1], dstPadLayers: [1],
-			});
-			g.__RB_GRID_LOSFAST__ = 0;
-			const a = await gridRoute(req);
-			g.__RB_GRID_LOSFAST__ = undefined;
-			const b = await gridRoute(req);
-			g.__RB_GRID_LOSFAST__ = 2;               // 自检：每次 LOS 同时算两遍，不一致即抛
-			const c = await gridRoute(req);
-			g.__RB_GRID_LOSFAST__ = undefined;
-			total++;
-			if (fp(a) !== fp(b) || fp(a) !== fp(c)) {
-				mismatch++;
-				console.error(`    场景 ${k}: LOSFAST 关/默认/自检 结果不同 ok ${a.ok}/${b.ok}/${c.ok}`);
-			}
-			if (a.ok) nOk++;
-		}
-		const st = g.__RB_GRID_LOSFAST_STATS__;
-		assert(mismatch === 0, `LOSFAST 关/默认/自检 ${total} 个场景结果一致`);
-		assert(st.bad === 0 && st.cmp > 1000, `自检模式比对 ${st.cmp} 次 LOS，不一致 ${st.bad} 次`);
-		assert(nOk > 10, `成功样本足够（ok=${nOk}/${total}）`);
-		assert(Date.now() - t0 < 6000, `耗时 ${Date.now() - t0}ms < 6s`);
-		g.__RB_GRID_LOSFAST_STATS__ = undefined;
 	});
 
 	assert(gridStats.calls > 0, '统计计数在累加');

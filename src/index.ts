@@ -58,7 +58,7 @@ export async function tightenExisting(): Promise<void> {
 	);
 
 	try {
-		await bridge.open('tighten', '/iframe/tighten.html', 228, 204, '橡皮筋布线器 · 拉紧', {
+		await bridge.open('tighten', '/iframe/tighten.html', 228, 148, '橡皮筋布线器 · 拉紧', {
 			onReady: (send) => send({ type: 'begin', startedAt: Date.now() }),
 			onMessage: (msg) => {
 				if (msg.type === 'close') {

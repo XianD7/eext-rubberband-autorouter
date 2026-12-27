@@ -2,11 +2,10 @@
  * WASM 求解器封装
  *
  * 职责：把外部 WASM 模块包装成一个 `PathSolver`，交给 visibility-router 的注入点。
- * 契约见 docs/WASM-SOLVER-ABI.md。
+ * 契约见 docs/wasm-solver-abi.md。
  *
- * 失败哲学：**WASM 侧的任何异常都不许中断布线** ——
- *   - 加载失败（缺导出 / 版本不符 / 缓冲区不足）→ 返回 null，调用方继续用 TS 实现
- *   - 单次求解失败 → 返回 ok=false，调用方回退该次
+ * 失败哲学：加载失败（缺导出 / 版本不符 / 缓冲区不足）→ 返回 null；单次求解失败 → 返回 ok=false。
+ * 求解内核固定 WASM，没有任何 TS 回退：调用方收到 null / ok=false 都直接判无解。
  *
  * 内存模型：输入/输出缓冲区都由 WASM 侧持有，宿主只按指针读写。
  * 每次访问都重新取 `memory.buffer` 的视图 —— `memory.grow` 会 detach 旧 buffer，
@@ -23,10 +22,12 @@ import {
 } from './wasm-abi';
 
 export interface WasmSolverHandle {
-	/** 求解一次；返回 ok=false 表示无解或内部失败（调用方回退 TS 实现） */
+	/** 求解一次；返回 ok=false 表示无解或内部失败（直接判无解，无 TS 回退） */
 	solve(req: PathSolveRequest): Promise<CandidateRouteResult>;
 	/** 统计（诊断用） */
 	stats(): { calls: number; failures: number; noPath: number; totalMs: number };
+	/** 原始 WASM 导出（拉紧内核 rb_tw_* 复用同一实例/内存） */
+	exports: WebAssembly.Exports;
 }
 
 /** WASM 侧必须导出的函数 */
@@ -96,18 +97,18 @@ function toSolveCircles(obstacles: RBObstacle[], net: string): SolveCircle[] {
 
 /**
  * 用一个已实例化的 wasm 实例创建求解器。
- * 实例缺必需导出 / 握手不通过时返回 null（调用方回退 TS 实现）。
+ * 实例缺必需导出 / 握手不通过时返回 null（无 TS 回退，宿主直接判无解）。
  */
 export async function createWasmSolver(instance: any): Promise<WasmSolverHandle | null> {
 	const ex: Partial<WasmExports> = instance?.exports ?? {};
 	for (const k of REQUIRED_EXPORTS) {
 		if (typeof (ex as any)[k] !== 'function') {
-			console.warn(`[RRouter] [WASM] 模块缺少导出 ${k}，回退 TS 求解器`);
+			console.warn(`[RRouter] [WASM] 模块缺少导出 ${k}，拒绝使用（无 TS 回退）`);
 			return null;
 		}
 	}
 	if (!ex.memory || typeof ex.memory.buffer?.byteLength !== 'number') {
-		console.warn('[RRouter] [WASM] 模块未导出 memory，回退 TS 求解器');
+		console.warn('[RRouter] [WASM] 模块未导出 memory，拒绝使用（无 TS 回退）');
 		return null;
 	}
 	const e = ex as unknown as WasmExports;
@@ -115,14 +116,14 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	// 握手 1：ABI 版本必须对上
 	const ver = e.rb_abi_version();
 	if (ver !== WASM_ABI_VERSION) {
-		console.warn(`[RRouter] [WASM] ABI 版本不匹配（模块 ${ver} ≠ 期望 ${WASM_ABI_VERSION}），回退 TS 求解器`);
+		console.warn(`[RRouter] [WASM] ABI 版本不匹配（模块 ${ver} ≠ 期望 ${WASM_ABI_VERSION}），拒绝使用（无 TS 回退）`);
 		return null;
 	}
 	// 握手 2：缓冲区容量
 	const inCap = e.rb_in_cap();
 	const outCap = e.rb_out_cap();
 	if (inCap < MIN_IN_CAP || outCap < MIN_OUT_CAP) {
-		console.warn(`[RRouter] [WASM] 缓冲区不足（in=${inCap} out=${outCap}），回退 TS 求解器`);
+		console.warn(`[RRouter] [WASM] 缓冲区不足（in=${inCap} out=${outCap}），拒绝使用（无 TS 回退）`);
 		return null;
 	}
 	// 握手 3（可选）：模块自检
@@ -131,12 +132,12 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 	if (typeof selfTest === 'function') {
 		try {
 			if (selfTest.call(ex) !== 1) {
-				console.warn('[RRouter] [WASM] 模块自检未通过，回退 TS 求解器');
+				console.warn('[RRouter] [WASM] 模块自检未通过，拒绝使用（无 TS 回退）');
 				return null;
 			}
 			selfTested = true;
 		} catch (err) {
-			console.warn('[RRouter] [WASM] 模块自检抛异常，回退 TS 求解器:', err);
+			console.warn('[RRouter] [WASM] 模块自检抛异常，拒绝使用（无 TS 回退）:', err);
 			return null;
 		}
 	}
@@ -169,7 +170,7 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				const inPtr = e.rb_in_ptr();
 				if (blob.byteLength > e.rb_in_cap()) {
 					failures++;
-					console.warn(`[RRouter] [WASM] 请求 ${blob.byteLength}B 超出输入缓冲，回退 TS 求解器`);
+					console.warn(`[RRouter] [WASM] 请求 ${blob.byteLength}B 超出输入缓冲，拒绝使用（无 TS 回退）`);
 					return { ok: false, prims: [] };
 				}
 				// 每次重新取视图：memory.grow 会 detach 旧 buffer
@@ -179,12 +180,12 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				calls++;
 				totalMs += dt;
 				if (!outLen) {
-					// 0 = 无解或输入非法；调用方会回退 TS 实现。
+					// 0 = 无解或输入非法；宿主直接判本次无解（无 TS 回退）。
 					// TS 与 WASM 逐位一致时正常输入不应走到这里，首次出现要显眼报出来。
 					failures++;
 					noPath++;
 					if (noPath === 1) {
-						console.warn(`[RRouter] [WASM] rb_solve 返回 0（无解或输入非法），回退 TS 求解器（首个：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length} ${dt}ms）`);
+						console.warn(`[RRouter] [WASM] rb_solve 返回 0（无解或输入非法），本次判无解（首个：src=${req.srcCands.length} dst=${req.dstCands.length} 圆=${circles.length} ${dt}ms）`);
 					}
 					return { ok: false, prims: [] };
 				}
@@ -212,11 +213,12 @@ export async function createWasmSolver(instance: any): Promise<WasmSolverHandle 
 				};
 			} catch (err) {
 				failures++;
-				console.warn('[RRouter] [WASM] 求解异常，回退 TS 求解器:', err);
+				console.warn('[RRouter] [WASM] 求解异常，本次判无解:', err);
 				return { ok: false, prims: [] };
 			}
 		},
 		stats: () => ({ calls, failures, noPath, totalMs }),
+		exports: instance.exports as WebAssembly.Exports,
 	};
 }
 
@@ -228,7 +230,7 @@ export async function instantiateWasmSolver(bytes: Uint8Array): Promise<WasmSolv
 		const { instance } = await WA.instantiate(bytes.buffer as ArrayBuffer);
 		return await createWasmSolver(instance);
 	} catch (err) {
-		console.warn('[RRouter] [WASM] 实例化失败，回退 TS 求解器:', err);
+		console.warn('[RRouter] [WASM] 实例化失败（无 TS 回退）:', err);
 		return null;
 	}
 }

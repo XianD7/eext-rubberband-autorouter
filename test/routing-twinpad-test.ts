@@ -11,6 +11,9 @@
  * 另断言 MST 换层罚分：引脚到两个孪生盘几乎等距时选同层（顶层）孪生盘。
  */
 import { PlanningEngine } from '../src/router/planning-engine';
+import { initOfflineWasm } from '../src/router/offline-wasm';
+import * as fs from 'fs';
+import * as path from 'path';
 
 let passed = 0;
 let failed = 0;
@@ -129,6 +132,9 @@ async function run(alt: boolean, ngrid = true): Promise<{ res: any; input: any; 
 }
 
 (async () => {
+	const wasmOk = await initOfflineWasm(new Uint8Array(fs.readFileSync(path.resolve(process.cwd(), 'wasm', 'rb-solver.wasm'))));
+	assert(wasmOk, 'WASM 内核加载');
+	if (!wasmOk) process.exit(1);
 	const quiet = console.warn; console.warn = () => {};
 	console.log('\n▶ MST 换层罚分：近似等距孪生盘选同层');
 	{

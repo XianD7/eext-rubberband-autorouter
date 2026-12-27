@@ -17,8 +17,6 @@
 		--accent-soft: rgba(79, 124, 255, 0.12);
 		--track: rgba(15, 23, 42, 0.08);
 		--shadow: 0 18px 50px rgba(15, 23, 42, 0.10);
-		--log-bg: #0e1526;
-		--log-text: #cbd5e1;
 		--danger: #ef4444;
 		--success: #10b981;
 	}
@@ -35,13 +33,13 @@
 			--accent-soft: rgba(109, 141, 255, 0.18);
 			--track: rgba(148, 163, 184, 0.18);
 			--shadow: 0 22px 60px rgba(0, 0, 0, 0.45);
-			--log-bg: #070b14;
-			--log-text: #cbd5e1;
 		}
 	}
 	*, *::before, *::after { box-sizing: border-box; }
-	/* 弹窗尺寸固定（372×560）：内容（长日志/长阶段名/数字）只允许在内部换行或省略，
-	   不能撑大容器宽度 —— 否则布线过程中会出现横向滚动条（用户反馈）。 */
+	/* 弹窗尺寸固定（372×窄高）：内容（长阶段名/数字）只允许在内部换行或省略，
+	   不能撑大容器宽度 —— 否则布线过程中会出现横向滚动条（用户反馈）。
+	   原「运行日志」卡片已移除（用户要求）；去掉 1fr 空行与窗口留白，
+	   底部按钮用 margin-top:auto 固定在窗口底部，阶段状态文案移到统计下方一行。 */
 	html, body { width: 100%; height: 100%; max-width: 100%; overflow: hidden; }
 	body {
 		margin: 0;
@@ -57,10 +55,10 @@
 	}
 	.app {
 		width: 100%; max-width: 100%; height: 100%; overflow: hidden;
-		display: grid; grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: auto auto auto auto minmax(72px, 1fr) auto;
+		display: flex; flex-direction: column;
 		gap: 6px; padding: 8px 10px 8px;
 	}
+	.top, .progress-card, .stats, .stage-row { flex: none; }
 
 	/* ── 顶部状态 ── */
 	.top { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-width: 0; max-width: 100%; }
@@ -81,7 +79,8 @@
 	.title-wrap { min-width: 0; flex: 1 1 0; overflow: hidden; }
 	h1 { margin: 0; font-size: 14px; font-weight: 400; letter-spacing: 0.2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 	.subtitle {
-		margin: 1px 0 0; font-size: 11px; color: var(--muted);
+		flex: 1 1 auto; min-width: 0;
+		font-size: 11px; font-weight: 400; color: var(--muted);
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
 	.top-right { display: flex; align-items: center; gap: 5px; flex: none; }
@@ -109,7 +108,7 @@
 		padding: 8px 10px 9px;
 	}
 	.progress-head {
-		display: flex; align-items: baseline; justify-content: space-between;
+		display: flex; align-items: center; justify-content: space-between; gap: 6px;
 		margin-bottom: 5px; min-width: 0; max-width: 100%; overflow: hidden;
 	}
 	.percent {
@@ -119,24 +118,16 @@
 		-webkit-background-clip: text; background-clip: text; color: transparent;
 		font-variant-numeric: tabular-nums;
 	}
+	/* 状态/动作文案：统计下方一行（stage + 顶部移下来的 subtitle 消息） */
+	.stage-row {
+		flex: none; display: flex; align-items: baseline; gap: 6px;
+		min-width: 0; max-width: 100%; overflow: hidden; padding: 0 2px;
+	}
 	.stage {
+		flex: 0 1 auto; max-width: 45%; min-width: 0;
 		font-size: 11px; font-weight: 400; color: var(--muted);
-		/* 不要 flex-grow：否则它会吃掉剩余空间，让 margin-left:auto 的内核胶囊
-		   没有可推的空间而变成左对齐（用户反馈）。 */
-		flex: 0 1 auto; min-width: 0; text-align: right;
 		white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 	}
-	/* 求解内核常驻状态（不被运行日志滚动/清理影响） */
-	.solver-chip {
-		flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis;
-		font-size: 10.5px; font-weight: 400; color: var(--muted);
-		background: var(--card); border: 1px solid var(--card-border);
-		padding: 2px 8px; border-radius: 999px; white-space: nowrap;
-		margin-left: auto; margin-right: 8px;
-	}
-	.solver-chip.ok { color: #047857; background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.35); }
-	.solver-chip.bad { color: #b91c1c; background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.35); }
-	.solver-chip.ts { color: var(--muted); }
 	.bar {
 		height: 7px; border-radius: 999px; background: var(--track);
 		overflow: hidden; position: relative;
@@ -193,42 +184,10 @@
 		transition: width 0.35s cubic-bezier(0.2, 0.8, 0.2, 1);
 	}
 
-	/* ── 日志 ── */
-	.log-head {
-		display: flex; align-items: center; justify-content: space-between;
-		font-size: 10.5px; font-weight: 400; letter-spacing: 0.4px;
-		color: var(--muted); text-transform: uppercase;
-		padding: 0 4px;
-	}
-	.log-head span { color: var(--faint); font-weight: 400; letter-spacing: 0; text-transform: none; }
-	.log {
-		background: var(--log-bg);
-		border-radius: 11px;
-		border: 1px solid rgba(148, 163, 184, 0.16);
-		box-shadow: var(--shadow);
-		overflow-x: hidden; overflow-y: auto;
-		min-width: 0; max-width: 100%; min-height: 0;
-		padding: 8px 10px;
-		font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
-		font-size: 11px; line-height: 1.55;
-		color: var(--log-text);
-	}
-	.log::-webkit-scrollbar { width: 8px; }
-	.log::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.25); border-radius: 999px; }
-	.line { display: flex; align-items: baseline; max-width: 100%; min-width: 0; padding: 1px 0; animation: fadeIn 0.18s ease; }
-	@keyframes fadeIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
-	.line .t { flex: none; color: #64748b; margin-right: 9px; }
-	.line .m { flex: 1 1 auto; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word; }
-	.line.info .m { color: #cbd5e1; }
-	.line.success .m { color: #34d399; }
-	.line.warn .m { color: #fbbf24; }
-	.line.error .m { color: #f87171; }
-	.empty { color: #475569; font-style: italic; }
-
 	/* ── 底部 ── */
 	/* 底部按钮固定位置：不换行、固定宽度（文案变化如「正在停止...」不推动其它按钮），
 	   停止按钮隐藏时右侧按钮仍靠右固定不动。 */
-	footer { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; max-width: 100%; flex: none; }
+	footer { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; max-width: 100%; flex: none; margin-top: auto; }
 	.spacer { flex: 1 1 auto; min-width: 0; }
 	#stopBtn { width: 82px; overflow: hidden; text-overflow: ellipsis; }
 	#settingsBtn, #rerunBtn, #closeBtn { width: 50px; }
@@ -270,7 +229,6 @@
 			<span class="pulse" id="pulse"></span>
 			<div class="title-wrap">
 				<h1 id="title">正在布线</h1>
-				<p class="subtitle" id="subtitle">正在初始化...</p>
 			</div>
 		</div>
 		<div class="top-right">
@@ -282,8 +240,6 @@
 	<div class="progress-card">
 		<div class="progress-head">
 			<span class="percent" id="percent">0%</span>
-			<span class="solver-chip" id="solverChip">内核：检测中…</span>
-			<span class="stage" id="stage">准备中</span>
 		</div>
 		<div class="bar" id="bar"><div class="fill" id="fill"></div></div>
 	</div>
@@ -305,8 +261,10 @@
 		<div class="stat"><b id="vias">0</b><span>过孔</span></div>
 	</div>
 
-	<div class="log-head">运行日志 <span id="logCount">0 条</span></div>
-	<div class="log" id="log"><div class="empty">等待布线开始...</div></div>
+	<div class="stage-row">
+		<span class="stage" id="stage">准备中</span>
+		<span class="subtitle" id="subtitle">正在初始化...</span>
+	</div>
 
 	<footer>
 		<button class="danger" id="stopBtn">停止</button>
@@ -323,7 +281,6 @@
 
 		var startedAt = Date.now();
 		var timerHandle = null;
-		var logCount = 0;
 		var finished = false;
 		var begun = false;
 		var responded = false;
@@ -340,34 +297,6 @@
 				var zh = els[i].getAttribute('data-tip-zh');
 				var en = els[i].getAttribute('data-tip-en');
 				els[i].title = uiLang === 'en' ? (en || zh) : zh || '';
-			}
-		}
-
-		/** 求解内核状态条：wasm / failed / ts / pending（不受日志滚动、清空影响） */
-		function setSolverChip(state, fallbackAllowed, detail) {
-			var el = $('solverChip');
-			if (!el) return;
-			el.classList.remove('ok', 'bad', 'ts');
-			if (state === 'wasm') {
-				el.textContent = '内核：WASM ✅';
-				el.classList.add('ok');
-				el.title = uiLang === 'en'
-					? 'WASM solver kernel in use (visibility graph + Dijkstra run in WASM)'
-					: '正在使用 WASM 求解内核（切点图 + Dijkstra 由 WASM 执行）';
-			} else if (state === 'failed') {
-				el.textContent = '内核：WASM 未启用';
-				el.classList.add('bad');
-				var tail = fallbackAllowed === false
-					? (uiLang === 'en' ? 'falling back to TS is disabled' : '禁止回退 TS')
-					: (uiLang === 'en' ? 'falling back to TS' : '回退 TS 求解器');
-				el.title = (detail ? detail + ' · ' : '') + tail;
-			} else if (state === 'ts') {
-				el.textContent = '内核：TS';
-				el.classList.add('ts');
-				el.title = uiLang === 'en' ? 'Built-in TypeScript solver (compile-time switch)' : '编译期开关选择 TS 求解器';
-			} else {
-				el.textContent = '内核：检测中…';
-				el.title = '';
 			}
 		}
 
@@ -401,35 +330,6 @@
 		function stopTimer() {
 			if (timerHandle) { clearInterval(timerHandle); timerHandle = null; }
 			$('timer').textContent = elapsedText();
-		}
-
-		function fmtTime(ts) {
-			var d = ts ? new Date(ts) : new Date();
-			return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
-		}
-
-		function appendLog(level, message, time) {
-			var box = $('log');
-			var empty = box.querySelector('.empty');
-			if (empty) empty.remove();
-			var row = document.createElement('div');
-			row.className = 'line ' + (level || 'info');
-			var t = document.createElement('span');
-			t.className = 't';
-			t.textContent = fmtTime(time);
-			var m = document.createElement('span');
-			m.className = 'm';
-			m.textContent = message;
-			row.appendChild(t);
-			row.appendChild(m);
-
-			var nearBottom = box.scrollTop + box.clientHeight >= box.scrollHeight - 24;
-			box.appendChild(row);
-			logCount++;
-			$('logCount').textContent = logCount + ' 条';
-			// 控制内存与渲染规模
-			while (box.children.length > 3000) box.removeChild(box.firstChild);
-			if (nearBottom) box.scrollTop = box.scrollHeight;
 		}
 
 		function setStats(stats) {
@@ -485,7 +385,6 @@
 			if (errorMessage) {
 				setState('error', '布线失败');
 				$('subtitle').textContent = errorMessage;
-				appendLog('error', errorMessage);
 				return;
 			}
 
@@ -497,13 +396,6 @@
 				setProgress(summary.cancelled ? Number($('percent').textContent.replace('%', '')) : 100,
 					summary.cancelled ? '已保留当前已写入的走线' : '全部网络处理结束',
 					summary.cancelled ? '已停止' : '完成');
-				appendLog(ok ? 'success' : 'warn',
-					'结果：' + summary.routedNets + '/' + summary.totalNets + ' 个网络，飞线焊盘 ' +
-					(summary.routedPads || 0) + '/' + (summary.totalPads || 0) + '，走线 ' +
-					summary.segments + ' 段，过孔 ' + summary.vias + ' 个，用时 ' +
-					Math.round((summary.elapsedMs || 0) / 1000) + ' 秒' +
-					(summary.failed && summary.failed.length ? '，失败：' + summary.failed.join(', ') : ''),
-					Date.now());
 			}
 		}
 
@@ -543,7 +435,6 @@
 					begun = true;
 					if (handshake) { clearInterval(handshake); handshake = null; }
 					if (data.lang === 'zh' || data.lang === 'en') { uiLang = data.lang; applyTips(); }
-					setSolverChip('pending');
 					if (data.version) $('version').textContent = 'v' + data.version;
 					// 重新布线：把上一轮的完成态复位成运行态
 					finished = false;
@@ -554,23 +445,12 @@
 					startedAt = data.startedAt || Date.now();
 					startTimer();
 					$('timer').textContent = elapsedText();
-					// 日志持续追加，不清空上一轮/上一阶段的输出（用户要求；上限 3000 行仍保留）
+					// 日志卡片已移除，不再逐行追加；参数摘要只留 subtitle 一行
 					setStats(data.stats || {});
 					if (data.options) {
 						var o = data.options;
 						$('subtitle').textContent = (o.livePreview ? '实时预览' : '完成后写入');
-						var layerText = (o.routeLayers || [1, 2]).map(function (l) {
-							return l === 1 ? '顶层' : l === 2 ? '底层' : ('层' + l);
-						}).join('+');
-						appendLog('info',
-							'参数：引擎 ' + String(o.engine || 'rrouter') + ' · 线宽按设计规则 · ' +
-							layerText + ' · 预算 ' + Math.round((o.budgetMs || 0) / 60000) + ' 分钟 · ' +
-							(o.livePreview ? '实时预览' : '完成后写入') +
-							(o.finalOptimize === false ? ' · 不优化' : '') +
-							(o.viaFallback === false ? ' · 不过孔换层' : ''),
-							Date.now());
 					}
-					appendLog('info', '开始布线（Worker 规划）', Date.now());
 					break;
 				case 'progress':
 					if (finished) break;
@@ -580,12 +460,8 @@
 					if (finished) break;
 					setStats(data.stats);
 					break;
-				case 'solver':
-					setSolverChip(data.state, data.fallbackAllowed, data.message);
-					break;
 				case 'log':
-					if (finished && data.level !== 'error') break;
-					appendLog(data.level, data.message, data.time);
+					// 日志卡片已移除：保留消息接收框架，log 直接忽略
 					break;
 				case 'done':
 					finish(data.summary, null);

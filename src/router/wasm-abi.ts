@@ -1,7 +1,7 @@
 /**
  * WASM 求解器 ABI —— 二进制 blob 的编解码（纯函数，无 EDA / 无 WASM 依赖）
  *
- * 契约全文见 docs/WASM-SOLVER-ABI.md。本文件是契约的**可执行副本**：
+ * 契约全文见 docs/wasm-solver-abi.md。本文件是契约的**可执行副本**：
  * 任何一方改了布局，这里与文档都要同步改。
  *
  * 单位 mil；Y 轴向上（EDA 画布坐标）；弧 startAngle 为 atan2 角，
@@ -14,7 +14,7 @@
 
 /** blob magic：'RBW1' 小端 */
 export const WASM_ABI_MAGIC = 0x31425752;
-/** ABI 版本；不匹配时宿主拒绝使用该模块（回退 TS 实现） */
+/** ABI 版本；不匹配时宿主拒绝使用该模块（无 TS 回退） */
 export const WASM_ABI_VERSION = 1;
 
 /** 请求头字节数（magic..budgetMs，含 8 字节对齐空洞） */
@@ -130,7 +130,7 @@ export function packSolveRequest(req: SolveRequest): Uint8Array {
 /**
  * 解包求解结果。
  *
- * magic 不匹配、数据截断、图元类型未知时返回 ok=false（调用方回退 TS 实现），
+ * magic 不匹配、数据截断、图元类型未知时返回 ok=false（调用方判本次无解），
  * 绝不抛异常 —— WASM 侧数据异常不能中断布线。
  *
  * 注意：结果头**不含版本字段**（版本在加载时用 rb_abi_version() 握手校验），
