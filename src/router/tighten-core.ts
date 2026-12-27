@@ -829,16 +829,25 @@ export function normalizeChain(prims: RenderedPrim[], a: Pt, b: Pt | null, net: 
 		out.push({ ...q, net, layer });
 		cur = primEnd(q);
 	}
-	// 断开的残余：按原序追加（桥接）——不丢任何图元
+	// 断开的残余：按原序追加——不丢任何图元，但**绝不跨大间隙补桥接线**。
+	// 2026-12-27 实测：P8 混层链被 splitIntoRuns 错误塞进同层的远端微图元，
+	// 这里无条件补了一条 ~2000mil 的桥接线（画布上并不存在），世界模型里
+	// 多出的幻影 P8 铜与 P10 原走线相交 → P10 的 origSlack 变负 →
+	// validatePrims「不比原来更糟」放行 P10 穿过真实 P8。只允许 ≤0.8mil 接缝。
+	const BRIDGE_MAX = 0.8;
 	for (let i = 0; i < rest.length; i++) {
 		if (used.has(i)) continue;
 		const q = rest[i];
 		const qs = primStart(q);
-		if (hyp(qs.x - cur.x, qs.y - cur.y) > 1e-9) out.push(lineP(net, layer, cur, qs));
+		const gap = hyp(qs.x - cur.x, qs.y - cur.y);
+		if (gap > 1e-9 && gap <= BRIDGE_MAX) out.push(lineP(net, layer, cur, qs));
 		out.push({ ...q, net, layer });
 		cur = primEnd(q);
 	}
-	if (b && hyp(b.x - cur.x, b.y - cur.y) > 1e-9) out.push(lineP(net, layer, cur, b));
+	if (b) {
+		const gap = hyp(b.x - cur.x, b.y - cur.y);
+		if (gap > 1e-9 && gap <= BRIDGE_MAX) out.push(lineP(net, layer, cur, b));
+	}
 	return out;
 }
 

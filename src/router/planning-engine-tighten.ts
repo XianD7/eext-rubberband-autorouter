@@ -558,8 +558,29 @@ const methods = {
 					segments.push({ prims: grp, a: sPt, b: ePt, layer: curLayer });
 					grp = [];
 				};
+				// 2026-12-27 实测：同层也可能不连续（P8 经 TH 焊盘跨层链中，同层分支 A
+				// 与远端微图元被 sequence 相邻排在一起，层号相同但相距 ~2000mil）。
+				// 只按层分组会产出端点横跨整板的假 run → 世界模型出现幻影桥接线。
+				// 同层但接不上（>0.8mil）也必须 flush 成独立段。
 				for (const q of ordered) {
-					if ((q.layer ?? 1) !== curLayer) { flush(); curLayer = q.layer ?? 1; }
+					const qLayer = q.layer ?? 1;
+					if (qLayer !== curLayer) {
+						flush();
+						curLayer = qLayer;
+					} else if (grp.length) {
+						const last = grp[grp.length - 1];
+						const le = last.kind === 'line'
+							? { x: last.x2!, y: last.y2! }
+							: { x: last.cx! + last.r! * Math.cos(last.startAngle! + last.sweep!), y: last.cy! + last.r! * Math.sin(last.startAngle! + last.sweep!) };
+						const qs = q.kind === 'line'
+							? { x: q.x1!, y: q.y1! }
+							: { x: q.cx! + q.r! * Math.cos(q.startAngle!), y: q.cy! + q.r! * Math.sin(q.startAngle!) };
+						const qe = q.kind === 'line'
+							? { x: q.x2!, y: q.y2! }
+							: { x: q.cx! + q.r! * Math.cos(q.startAngle! + q.sweep!), y: q.cy! + q.r! * Math.sin(q.startAngle! + q.sweep!) };
+						const gap = Math.min(Math.hypot(qs.x - le.x, qs.y - le.y), Math.hypot(qe.x - le.x, qe.y - le.y));
+						if (gap > 0.8) flush();
+					}
 					grp.push(q);
 				}
 				flush();

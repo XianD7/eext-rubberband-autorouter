@@ -1440,6 +1440,30 @@ export class TightenWriteback {
 		if (!id) throw new Error('创建未返回图元 id');
 	}
 
+	/**
+	 * 并发创建一串图元（同网；与路由写入 createNetPrimitivesLocked 同一做法）：
+	 * EDA 单次 create 约 14ms，一批 100+ 段串行会卡数秒；并发 16 路后按顺序
+	 * 失配由写后现读校验 + checkAndRepair 兜底。任一创建失败时停止派发新任务、
+	 * 等已发出的 create 落定后抛首个错误（恢复流程会清掉已建的半成品）。
+	 */
+	private async createAll(net: string, calls: CreateCall[], width: number): Promise<void> {
+		if (!calls.length) return;
+		if (calls.length === 1) { await this.create(net, calls[0], width); return; }
+		const CONCURRENCY = 16;
+		let next = 0;
+		let firstErr: unknown = null;
+		const lanes = Array.from({ length: Math.min(CONCURRENCY, calls.length) }, async () => {
+			while (next < calls.length) {
+				if (firstErr) return;
+				const idx = next++;
+				try { await this.create(net, calls[idx], width); }
+				catch (err) { if (!firstErr) firstErr = err; }
+			}
+		});
+		await Promise.all(lanes);
+		if (firstErr) throw firstErr;
+	}
+
 	/** 删除现读到的图元（返回值无信息，忽略；删没删掉由之后的现读判定） */
 	private async deleteItems(items: CanvasItem[]): Promise<void> {
 		const lines = items.filter(c => c.cls === 'line').map(c => c.id);
@@ -1564,7 +1588,7 @@ export class TightenWriteback {
 			const del = canvas.filter(c =>
 				canvasSamples(c).some(q => oldSet.has(q, c.layer) && !othSet.has(q, c.layer)) && !explSet.outside(c.prim, c.layer));
 			await this.deleteItems(del);
-			for (const c of calls) await this.create(net, c, width);
+			await this.createAll(net, calls, width);
 			const chk = await this.checkAndRepair(net, newItems, othersWork, oldItems, preBad);
 			if (!chk.missing.length && !chk.extra.length) {
 				for (const p of workFinal) {
@@ -1625,8 +1649,8 @@ export class TightenWriteback {
 				canvasSamples(c).some(q => oldSet.has(q, c.layer) && !othSet.has(q, c.layer)) && !explSet.outside(c.prim, c.layer));
 			// 2. 先删旧
 			await this.deleteItems(del);
-			// 3. 再建新
-			for (const c of plan.calls) await this.create(net, c, width);
+			// 3. 再建新（并发；失败时停止派发，已建部分由恢复流程清理）
+			await this.createAll(net, plan.calls, width);
 			// 4. 现读校验（被删的跨段合并图元的「其它段」部分在这里补回）
 			const chk = await this.checkAndRepair(net, newItems, others, oldItems, preBad);
 			if (!chk.missing.length && !chk.extra.length) return { ok: true, model: plan.model, verified: true };

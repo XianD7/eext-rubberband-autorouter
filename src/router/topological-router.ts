@@ -401,8 +401,10 @@ export class TopologicalRouter {
 		cancelled: boolean;
 		/** 拉紧后目标网络的模型中导线图元数（J/H 委托后统计用） */
 		segments?: number;
-		/** 目标网络的过孔数 */
+		/** 拉紧后目标网络的过孔数 */
 		vias?: number;
+		/** 拉紧后 DRC 违规总数（null = 未检查/检查失败；用户取消的批次不检查） */
+		drcViolations?: number | null;
 	}> {
 		if (!opts?.preserveCancel) this.shouldCancel = false;
 		this.tightening = true;
@@ -638,7 +640,13 @@ export class TopologicalRouter {
 					const items = pendingRunMsgs.splice(0, pendingRunMsgs.length);
 					if (!items.length || wb.halted) return;
 					const beforeDone = wb.done;
-					const out = await wb.applyBatch(items);
+					// 整批放进一个 EDA 命令组：组内先删旧再建新，commit 时一次提交生效。
+					// 之前逐网直接删/建（每段多次 await RPC），主线程在 await 间让出，
+					// 画布会一批批逐段重绘，观感上仍像「一条条拉紧」。
+					const out = await this.withCommandGroup(
+						`RRouter 拉紧 ${items.length} 段`,
+						() => wb.applyBatch(items),
+					);
 					if (out.ignored) return;
 					const applied = out.appliedCount ?? 0;
 					const rbTail = out.rolledBack ? '，回写失败' : '';
@@ -746,19 +754,42 @@ export class TopologicalRouter {
 			const cancelled = this.shouldCancel;
 			const sum = wb.summary();
 			const report = formatTightenReport(sum, cancelled);
+			// 拉紧后重新跑 EDA DRC：布线后处理（J/H）的进度窗 DRC 统计与独立菜单的结果
+			// 都必须反映拉紧后的真实画布（之前 J/H 只在拉紧前检查过一次，拉紧写坏的
+			// 交叉会被旧值 0 掩盖；2026-12-27 P8/P10 实测踩中）。
+			let drcViolations: number | null = null;
+			if (!cancelled) {
+				emitProgress({ stage: '检查 DRC', percentage: 98, message: '拉紧后 DRC 检查...' });
+				try {
+					drcViolations = countDrcViolations(await eda.pcb_Drc.check(true, false, true));
+				} catch {
+					drcViolations = null;
+				}
+				if (drcViolations === null) {
+					this.onLog?.('拉紧后 DRC 检查失败：无法读取检查结果', 'warn');
+				} else if (drcViolations > 0) {
+					this.onLog?.(`拉紧后 DRC 检查：发现 ${drcViolations} 个违规`, 'warn');
+				} else {
+					this.onLog?.('拉紧后 DRC 检查通过（0 违规）', 'info');
+				}
+			}
+			const finalMessage = drcViolations && drcViolations > 0
+				? `${report.message}；拉紧后 DRC 违规 ${drcViolations}`
+				: report.message;
 			if (sum.rollbacks) this.onLog?.(`有 ${sum.rollbacks} 次回写失败（失败段保持旧走线原样）`, 'warn');
-			this.onLog?.(report.message, report.level);
+			this.onLog?.(finalMessage, drcViolations && drcViolations > 0 ? 'warn' : report.level);
 			emitProgress({
-				stage: report.stage, percentage: 100, message: report.message,
+				stage: report.stage, percentage: 100, message: finalMessage,
 				done: sum.done, total: sum.total, changed: sum.adopted, savedMil: sum.savedMil,
 			});
 			return {
 				nets: entries.length, changed: sum.adopted, savedMil: sum.savedMil, total: sum.total,
 				failed: sum.failed, aborted: sum.halted, verified: sum.verified,
 				// 未恢复差异与结束核对常指同一处：去重后再汇报（中止时其它网的核对差异照常保留）
-				issues: mergeIssues(sum.unrestored, auditIssues), message: report.message,
+				issues: mergeIssues(sum.unrestored, auditIssues), message: finalMessage,
 				cancelled,
 				segments: wb.modelPrimCount(), vias: targetViaCount,
+				drcViolations,
 			};
 		} finally {
 			this.tightening = false;
@@ -1495,6 +1526,11 @@ export class TopologicalRouter {
 						});
 						jhPrimCount = tightenRes.segments ?? 0;
 						jhViaCount = tightenRes.vias ?? 0;
+						// 拉紧写回可能改变铜间距；用拉紧后的 DRC 结果覆盖拉紧前的旧值
+						// （undefined=尚未进入拉紧就取消，保留此前结果；null=取消/检查失败，进度窗显示 —）
+						if (tightenRes.drcViolations !== undefined) {
+							this.drcViolations = tightenRes.drcViolations;
+						}
 						this.onLog?.(
 							`${engineLabel} 拉紧圆润：${tightenRes.nets} 网 ${tightenRes.total} 段，采纳 ${tightenRes.changed} 段，省 ${tightenRes.savedMil.toFixed(0)}mil` +
 							(tightenRes.cancelled ? '（已停止）' : ''),
