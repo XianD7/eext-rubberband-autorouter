@@ -1582,6 +1582,13 @@ export function isRepresentedExactly(
  */
 export function isNetPadEntry(p: any): boolean {
 	if (!p || typeof p !== 'object') return false;
+	// 新版客户端（4.1.140 实测）的 getAllPrimitivesByNet 条目带 primitiveType：
+	// 'Pad' / 'Line' / 'Arc' / 'Via'。旧判据只看 pcbItemPrimitiveType / type，会把
+	// 全部走线/圆弧当成焊盘收进 allPads（线路起点变幻影焊盘）：拉紧时每条线的拐点
+	// 都成了固定焊盘点 → 0 段可拉、无圆弧；布线时也会污染焊盘网络。
+	if (typeof p.primitiveType === 'string' && p.primitiveType) {
+		return /^pad$/i.test(p.primitiveType);
+	}
 	const kind = p.pcbItemPrimitiveType;
 	if (kind !== undefined && kind !== null && kind !== '' && !/^pad$/i.test(String(kind))) return false;
 	return p.type === undefined || p.type === 1 || p.type === 2;

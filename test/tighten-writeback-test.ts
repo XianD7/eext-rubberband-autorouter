@@ -189,6 +189,10 @@ async function main(): Promise<void> {
 		assert(!isNetPadEntry({ pcbItemPrimitiveType: 'ArcTrack', center: { x: 9010, y: 9010 } }), 'ArcTrack 不是焊盘');
 		assert(!isNetPadEntry({ pcbItemPrimitiveType: 'Via', type: 0, center: { x: 0, y: 0 } }), 'Via 不是焊盘');
 		assert(!isNetPadEntry({ type: 0 }) && !isNetPadEntry(null), 'type 0 / null 不是焊盘');
+		assert(isNetPadEntry({ primitiveType: 'Pad', x: 1, y: 2 }), '新版 primitiveType=Pad 是焊盘');
+		assert(!isNetPadEntry({ primitiveType: 'Line', startX: 0, endX: 10 }), '新版 primitiveType=Line 不是焊盘');
+		assert(!isNetPadEntry({ primitiveType: 'Arc', startX: 0, endX: 10 }), '新版 primitiveType=Arc 不是焊盘');
+		assert(!isNetPadEntry({ primitiveType: 'Via', x: 0, y: 0 }), '新版 primitiveType=Via 不是焊盘');
 	});
 
 	await describe('planEmit：防合并 + 弧精度（≤0.1mil）', () => {
