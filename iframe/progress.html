@@ -533,13 +533,12 @@
 					setStats(data.stats || {});
 					if (data.options) {
 						var o = data.options;
-						$('subtitle').textContent = '线宽 ' + o.traceWidthMil + ' mil · ' +
-							(o.livePreview ? '实时预览' : '完成后写入');
+						$('subtitle').textContent = (o.livePreview ? '实时预览' : '完成后写入');
 						var layerText = (o.routeLayers || [1, 2]).map(function (l) {
 							return l === 1 ? '顶层' : l === 2 ? '底层' : ('层' + l);
 						}).join('+');
 						appendLog('info',
-							'参数：引擎 ' + String(o.engine || 'rrouter') + ' · 线宽 ' + o.traceWidthMil + ' mil · ' +
+							'参数：引擎 ' + String(o.engine || 'rrouter') + ' · 线宽按设计规则 · ' +
 							layerText + ' · 预算 ' + Math.round((o.budgetMs || 0) / 60000) + ' 分钟 · ' +
 							(o.livePreview ? '实时预览' : '完成后写入') +
 							(o.finalOptimize === false ? ' · 不优化' : '') +

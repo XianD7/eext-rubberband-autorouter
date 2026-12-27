@@ -367,6 +367,17 @@ export class TopologicalRouter {
 	 * 复用 J/H 引擎结果的形态优化管线——让用户无需完整布线即可
 	 * 单独查看/使用橡皮筋优化效果（含另外两个引擎的产物）。
 	 */
+	/** 拉紧在收集阶段被停止/关闭时的空结果 */
+	private tightenCancelledSummary(nets: number): {
+		nets: number; changed: number; savedMil: number; total: number; failed: number;
+		aborted: boolean; verified: number; issues: CopperIssue[]; message: string; cancelled: boolean;
+	} {
+		return {
+			nets, changed: 0, savedMil: 0, total: 0, failed: 0,
+			aborted: false, verified: 0, issues: [], message: '拉紧已停止（尚未写入）', cancelled: true,
+		};
+	}
+
 	public async tightenExistingRouting(): Promise<{
 		nets: number; changed: number; savedMil: number; total: number;
 		/** 回写失败的段数 */
@@ -465,6 +476,7 @@ export class TopologicalRouter {
 			}
 			const entries = [...byNet.entries()].map(([name, e]) => ({ name, ...e })).filter(e => e.prims.length);
 			if (!entries.length) throw new Error('画布上没有可拉紧的走线');
+			if (this.shouldCancel) return this.tightenCancelledSummary(entries.length);
 
 			this.onProgress?.({ stage: '收集世界', percentage: 25, message: `收集静态世界与 ${entries.length} 个网络的走线...` });
 			// 静态世界不含「已精确表示」的带网络铜层走线（run / tracks 字段）与过孔；
@@ -595,7 +607,8 @@ export class TopologicalRouter {
 			};
 
 			// ── 求解在 Worker（不卡主线程）；主线程只做写入/刷新 ──
-			// 与布线共用常驻 Worker：重跑/再次布线复用已握手过的 WASM 实例
+			// 关闭弹窗/停止可能发生在读取几何期间：不再创建 Worker / WASM 实例
+			if (this.shouldCancel) return this.tightenCancelledSummary(entries.length);
 			const worker = this.acquireWorker();
 			if (worker) {
 				this.tightenWorker = worker;
@@ -1130,6 +1143,15 @@ export class TopologicalRouter {
 
 	// ── 主流程 ──────────────────────────────────
 
+	/** 取消时的最小汇总（尚未进入规划阶段就停止） */
+	private cancelledSummary(): RouteSummary {
+		return {
+			...this.snapshotStats(),
+			cancelled: true,
+			failed: [],
+		};
+	}
+
 	async route(options: RouterUiOptions): Promise<RouteSummary> {
 		if (this.isRouting) throw new Error('布线正在进行中');
 		this.isRouting = true;
@@ -1152,16 +1174,28 @@ export class TopologicalRouter {
 			} else {
 				// 提前握手常驻 Worker 的 WASM 求解器：让进度窗内核状态条在 1s 内确定
 				//（原先要等读完 DRC/焊盘/静态障碍后才握手，状态条长时间停在「检测中…」）。
-				const earlyWorker = this.acquireWorker();
+				let earlyWorker = this.acquireWorker();
 				if (earlyWorker) {
 					const reused = this.wasmWorker === earlyWorker;
-					const ok = await this.tryInitWasm(earlyWorker);
+					let ok = await this.tryInitWasm(earlyWorker);
+					// 上一轮 Worker 已被 terminate（停止/重跑）时可能偶发一次握手失败：
+					// 重建 Worker 再握手一次，避免重跑时误判「WASM 加载失败」
+					if (!ok && !this.shouldCancel && !this.worker) {
+						earlyWorker = this.acquireWorker();
+						if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
+					} else if (!ok && !this.shouldCancel && this.worker === earlyWorker && !this.wasmWorker) {
+						this.dropWorker();
+						earlyWorker = this.acquireWorker();
+						if (earlyWorker) ok = await this.tryInitWasm(earlyWorker);
+					}
 					if (reused && ok) {
 						// 复用已握手的 Worker 时 tryInitWasm 不会打日志，这里补一条状态让状态条立即更新
 						this.onLog?.('[WASM] 求解内核：已加载启用（复用常驻 Worker）', 'info');
 					}
 				}
 			}
+			// 停止/关闭弹窗可能发生在握手/读取 PCB 期间：尽早退出，不能继续建 Worker 跑完整布线
+			if (this.shouldCancel) return this.cancelledSummary();
 			// 重新布线：先清理上一轮由本扩展写入画布的图元。否则旧走线会在本轮
 			// 被 collectStaticObstacles 当成静态障碍，迫使新走线绕行甚至叠画。
 			if (this.netPrimIds.size || this.touchedNets.size) {
@@ -1587,6 +1621,7 @@ export class TopologicalRouter {
 			});
 
 			// 求解内核状态日志已在 route 开头发出（让进度窗状态条第一时间确定）
+			if (this.shouldCancel) return this.cancelledSummary();
 			const worker = this.acquireWorker();
 			let result: PlanningResult;
 			const _tpl0 = Date.now();
@@ -1879,6 +1914,10 @@ export class TopologicalRouter {
 			// bytes.buffer 已 transfer 给 Worker，不能再读 byteLength（会显示 0）
 			console.log(`[RRouter] [WASM] 主线程：dist/rb-solver.wasm（${wasmLen} bytes）已送入 Worker，WASM 求解内核已启用 ✅`);
 			showSuccess('WASM 求解内核已启用（求解由 WASM 执行）');
+		} else if (res.error === '已停止' || this.shouldCancel) {
+			// 用户在握手期间停止/关窗：不算加载失败，静默丢弃 Worker
+			if (this.worker === worker) this.dropWorker();
+			console.log('[RRouter] [WASM] 主线程：初始化握手被用户停止');
 		} else {
 			// 任何握手失败（超时 / Worker 错误 / 模块实例化异常）都丢弃这个 Worker：
 			// 留着可能处于半坏状态，下次重跑直接重建并重新握手，不依赖上次失败状态。
@@ -1902,11 +1941,15 @@ export class TopologicalRouter {
 				if (settled) return;
 				settled = true;
 				clearTimeout(timer);
+				if (poll) clearInterval(poll);
 				worker.onmessage = null;
 				worker.onerror = null;
 				resolve({ ok, error });
 			};
+			let poll: ReturnType<typeof setInterval> | null = null;
 			const timer = setTimeout(() => finish(false, '等待 Worker wasm-ready 超时（15s）'), 15000);
+			// 用户停止/关闭弹窗会 terminate Worker：onerror 不一定触发，轮询取消标志避免干等 15s
+			poll = setInterval(() => { if (this.shouldCancel) finish(false, '已停止'); }, 200);
 			worker.onmessage = (ev: MessageEvent) => {
 				if (ev.data?.type === 'wasm-ready') finish(!!ev.data.ok, ev.data.error);
 			};
@@ -2118,7 +2161,19 @@ export class TopologicalRouter {
 	}
 
 	/** 删除某网络已写入画布的全部图元（ID 批量删除 + 按网络扫描兜底） */
-	private async deleteNet(name: string): Promise<void> {
+	private deleteNet(name: string): Promise<void> {
+		return this.withCanvasLock(() => this.deleteNetLocked(name));
+	}
+
+	/** 写画布互斥锁：writeNet/deleteNet 串行，保证命令组同一时间只有一个打开 */
+	private canvasWriteChain: Promise<void> = Promise.resolve();
+	private withCanvasLock<T>(fn: () => Promise<T>): Promise<T> {
+		const run = this.canvasWriteChain.then(fn, fn);
+		this.canvasWriteChain = run.then(() => undefined, () => undefined);
+		return run;
+	}
+
+	private async deleteNetLocked(name: string): Promise<void> {
 		const _dT = Date.now();
 		const rec = this.netPrimIds.get(name);
 		this.netPrimIds.delete(name);
@@ -2324,10 +2379,31 @@ export class TopologicalRouter {
 	}
 
 	/** 写入一个网络的图元（先删除旧图元，再按链式顺序接续创建） */
-	private async writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
+	private writeNet(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
+		return this.withCanvasLock(() => this.writeNetLocked(name, primsRaw, vias, force));
+	}
+
+	private async writeNetLocked(name: string, primsRaw: RenderedPrim[], vias: PlannedVia[], force = false): Promise<void> {
 		const _wT = Date.now();
-		await this.deleteNet(name);
-		if (this.currentOptions?.livePreview === false && !force) return;
+		// EDA 命令组（beginCommandGroup/commitCommandGroup）：把「删旧 + 建过孔 + 建走线」
+		// 包成一个事务，只触发一次画布提交/撤销单元（EDA v4.1.93+ BETA API）。
+		// 同一时间只允许一个打开的命令组 —— 外层 withCanvasLock 已保证串行；
+		// 若 EDA 内部已有别的命令组或旧客户端不支持，退化为普通逐条写入。
+		const docApi: any = (eda as any)?.pcb_Document;
+		let gid: string | null = null;
+		if (docApi && typeof docApi.beginCommandGroup === 'function') {
+			try {
+				const gr = await docApi.beginCommandGroup(`RRouter ${name}`);
+				gid = gr && typeof gr === 'object' ? gr.groupId : gr;
+				if (typeof gid !== 'string' || !gid) gid = null;
+			} catch {
+				gid = null;
+			}
+		}
+		let ok = false;
+		try {
+		await this.deleteNetLocked(name);
+		if (this.currentOptions?.livePreview === false && !force) { ok = true; return; }
 
 		// 线宽按网络从设计规则取（网络规则 Track 字段）；无规则网用参数窗默认线宽
 		const drcWidth = this.routeDrc ? traceWidthForNet(this.routeDrc, name) : (this.currentOptions?.traceWidthMil ?? 10);
@@ -2443,6 +2519,17 @@ export class TopologicalRouter {
 		if (rec.lines.length || rec.arcs.length || rec.vias.length) this.touchedNets.add(name);
 		if (missed) this.onLog?.(`写入 ${name}: ${missed} 个图元创建失败（重试后仍缺，交画布核对重写）`, 'warn');
 		this.emitStats();
+		ok = true;
+		} finally {
+			if (gid) {
+				try {
+					if (ok) await docApi.commitCommandGroup(gid);
+					else await docApi.rollbackCommandGroup(gid);
+				} catch (err) {
+					console.warn(`[RRouter] 命令组${ok ? '提交' : '回滚'}失败 (${name}):`, err);
+				}
+			}
+		}
 	}
 
 	/** 几何签名：用于跳过无变化的重写（坐标加权和 + 数量） */

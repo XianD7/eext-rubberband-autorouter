@@ -425,14 +425,6 @@
 			<section class="card" id="layerCard">
 				<div class="section-title"><span class="dot"></span>走线与层</div>
 
-				<div class="row rrouter-only" data-tip-zh="同时影响障碍外扩半径，越宽越难穿插" data-tip-en="Also inflates obstacles — wider traces are harder to route">
-					<div class="label"><span>走线宽度</span></div>
-					<div class="control">
-						<input type="range" id="traceWidthMil" min="4" max="40" step="0.5">
-						<div class="num"><input type="number" id="traceWidthMilNum" min="4" max="40" step="0.5"><span>mil</span></div>
-					</div>
-				</div>
-
 				<label class="layer-row">
 					<input type="checkbox" class="check" id="layerTop" checked disabled>
 					<span class="layer-name">顶层</span>
@@ -580,7 +572,6 @@
 		}
 
 		var DEFAULTS = {
-			traceWidthMil: 10,
 			extraClearanceMil: 0,
 			escapeClearanceMil: 0,
 			ripupRounds: 3,
@@ -603,7 +594,6 @@
 		var pendingRouteLayers = null;
 
 		var bindings = [
-			['traceWidthMil', 'traceWidthMilNum', function (v) { return v; }],
 			['extraClearanceMil', 'extraClearanceMilNum', function (v) { return v; }],
 			['escapeClearanceMil', 'escapeClearanceMilNum', function (v) { return v; }]
 		];
@@ -779,7 +769,6 @@
 		}
 
 		function applyOptions(o) {
-			setNumberPair('traceWidthMil', 'traceWidthMilNum', o.traceWidthMil);
 			setNumberPair('extraClearanceMil', 'extraClearanceMilNum', o.extraClearanceMil);
 			setNumberPair('escapeClearanceMil', 'escapeClearanceMilNum', o.escapeClearanceMil);
 			$('ripupRounds').value = String(o.ripupRounds);
@@ -826,7 +815,6 @@
 			// 强制排除（开关只负责「打开弹窗时默认不勾选 GND」）。
 			var gndChecked = netRows.some(function (r) { return r.kind === 'ground' && r.input.checked; });
 			return {
-				traceWidthMil: clamp($('traceWidthMilNum').value, 4, 40),
 				extraClearanceMil: clamp($('extraClearanceMilNum').value, 0, 20),
 				escapeClearanceMil: clamp($('escapeClearanceMilNum').value, 0, 40),
 				ripupRounds: parseInt($('ripupRounds').value, 10) || 0,

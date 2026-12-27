@@ -43,6 +43,8 @@ export class AutoRouterFacade {
 	private logger = new Logger('[RRouter]');
 	private busy = false;
 	private progressVisible = false;
+	/** 本轮启动/运行中是否收到过停止（含未进入 router.route 前就关窗/点停止） */
+	private pendingCancel = false;
 	/** 最近一次使用的参数：重新布线 / 再次打开设置时复用 */
 	private lastOptions: RouterUiOptions | null = null;
 	/** 弹窗语言（打开进度窗前按编辑器当前语言设置） */
@@ -131,12 +133,14 @@ export class AutoRouterFacade {
 	}
 
 	cancel(): void {
+		this.pendingCancel = true;
 		this.router?.cancel();
 	}
 
 	private async startRouting(options: RouterUiOptions): Promise<void> {
 		if (this.busy) return;
 		this.busy = true;
+		this.pendingCancel = false;
 		this.lastOptions = options;
 		this.uiLang = await currentUiLang();
 		console.log(`[RRouter] [WASM] 布线启动：RROUTER_SOLVER=${RROUTER_SOLVER}，WASM_FALLBACK_TO_TS=${WASM_FALLBACK_TO_TS}（v${extensionConfig.version}）`);
@@ -151,6 +155,16 @@ export class AutoRouterFacade {
 		}
 
 		const router = this.ensureRouter();
+		if (this.pendingCancel) {
+			// 进度窗打开/聚焦期间用户已点停止或关闭窗口：不再启动 Worker / WASM 实例
+			this.logger.warn('布线已停止');
+			this.bridge.send(PROGRESS_ID, {
+				type: 'done',
+				summary: { totalNets: 0, routedNets: 0, failedNets: 0, totalPads: 0, routedPads: 0, segments: 0, vias: 0, elapsedMs: 0, cancelled: true, failed: [] },
+			});
+			this.busy = false;
+			return;
+		}
 		try {
 			const summary = await router.route(options);
 			this.bridge.send(PROGRESS_ID, { type: 'done', summary });
