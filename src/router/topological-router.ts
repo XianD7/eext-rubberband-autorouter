@@ -623,18 +623,48 @@ export class TopologicalRouter {
 				runs: runs.map(r => ({ id: r.id, net: r.net, layer: r.layer, width: r.width, a: r.a, b: r.b, prims: r.prims })),
 			};
 
+			// 多条一起拉紧：Worker 连续发来的 tightenRun/tightenBatch 先攒在
+			// pendingRunMsgs，串行队列的下一个任务一次性 applyBatch 全部回写；
+			// 主线程写上一批期间新到的段自动并入下一批，同网同层同宽合并现读/校验。
+			const pendingRunMsgs: any[] = [];
+			let batchScheduled = false;
+			const scheduleBatchFlush = (): void => {
+				if (batchScheduled || wb.halted) return;
+				batchScheduled = true;
+				void queue.push(async () => {
+					batchScheduled = false;
+					const items = pendingRunMsgs.splice(0, pendingRunMsgs.length);
+					if (!items.length || wb.halted) return;
+					const beforeDone = wb.done;
+					const out = await wb.applyBatch(items);
+					if (out.ignored) return;
+					const applied = out.appliedCount ?? 0;
+					const rbTail = out.rolledBack ? '，回写失败' : '';
+					if (items.length > 1) {
+						if (wb.done > beforeDone || applied > 0 || out.rolledBack) {
+							reportProgress(`同时拉紧 ${items.length} 段（采纳 ${applied}）${wb.done}/${total}${rbTail}`);
+						}
+					} else {
+						const m = items[0];
+						const name = runs[m.id]?.net ?? m.net ?? '';
+						reportProgress(`${name} ${wb.done}/${total}（${Number(m.newLen ?? m.oldLen ?? 0).toFixed(0)}mil${rbTail}）`);
+					}
+					if (!wb.halted) await breathe();
+				});
+			};
 			/** 处理一条 Worker / 回退任务的事件；入串行队列，保证按到达顺序逐条回写 */
 			const handle = (m: any): void => {
 				if (!m) return;
 				if (m.type === 'tightenRun') {
 					if (wb.halted) return;   // 已中止：不再入队
-					void queue.push(async () => {
-						const out = await wb.applyRun(m);
-						if (out.ignored) return;
-						const name = runs[m.id]?.net ?? '';
-						reportProgress(`${name} ${wb.done}/${total}（${Number(m.newLen ?? m.oldLen ?? 0).toFixed(0)}mil${out.rolledBack ? '，回写失败' : ''}）`);
-						if (!wb.halted) await breathe();
-					});
+					pendingRunMsgs.push(m);
+					scheduleBatchFlush();
+				} else if (m.type === 'tightenBatch') {
+					if (wb.halted) return;
+					const items = Array.isArray(m.items) ? m.items : [];
+					if (!items.length) return;
+					for (const it of items) pendingRunMsgs.push(it);
+					scheduleBatchFlush();
 				} else if (m.type === 'viaMove') {
 					if (wb.halted) return;
 					void queue.push(async () => {

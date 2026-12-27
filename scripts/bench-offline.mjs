@@ -804,6 +804,9 @@ async function runPhaseB(label, board, nets, vias, util) {
 		let done = null, nRunMsgs = 0;
 		for (const m of shim.messages) {
 			if (m.type === 'tightenRun') { nRunMsgs++; if (m.prims && m.prims.length) cur.set(m.id, m.prims); }
+			else if (m.type === 'tightenBatch') {
+				for (const it of m.items ?? []) { nRunMsgs++; if (it.prims && it.prims.length) cur.set(it.id, it.prims); }
+			}
 			else if (m.type === 'netRewrite') { if (m.prims && m.prims.length) override.set(m.net, m.prims); }
 			else if (m.type === 'tightenDone') done = m;
 		}

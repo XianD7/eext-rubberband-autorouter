@@ -943,6 +943,68 @@ async function main(): Promise<void> {
 		}
 	});
 
+	await describe('[6] 多条同时回写（applyBatch）：同网不相邻段合并事务', async () => {
+		{
+			const f = new FakeEda();
+			f.seedLine('N', 1, 8, 0, 0, 100, 0);
+			f.seedLine('N', 1, 8, 0, 200, 100, 200);
+			const runs = await runsFromCanvas(f, [['N', 1, 8]]);
+			assert(runs.length === 2, `准备 2 段同网不相邻走线（${runs.length}）`);
+			const r0 = f.reads;
+			const wb = new TightenWriteback(f.api(), runs);
+			const out = await wb.applyBatch([
+				{ id: runs[0].id, prims: [L(0, 0, 50, 10), L(50, 10, 100, 0)], newLen: 102 },
+				{ id: runs[1].id, prims: [L(0, 200, 50, 210), L(50, 210, 100, 200)], newLen: 102 },
+			]);
+			const batchReads = f.reads - r0;
+			assert(out.applied && out.appliedCount === 2 && wb.done === 2 && wb.adopted === 2, '两段一次写入成功并计数');
+			assert(!wb.halted && wb.summary().verified === 2, '两段均通过写后校验');
+			const cm = await canvasPrims(f, 'N');
+			const want = [L(0, 0, 50, 10), L(50, 10, 100, 0), L(0, 200, 50, 210), L(50, 210, 100, 200)];
+			assert(emitError(want, cm) <= 0.1, `画布 == 两段新几何（误差 ${emitError(want, cm).toFixed(4)}）`);
+			assert((await wb.audit()).length === 0, '结束核对无差异');
+			// 逐条回写对照：每条都要单独现读+写后校验
+			const g = new FakeEda();
+			g.seedLine('N', 1, 8, 0, 0, 100, 0);
+			g.seedLine('N', 1, 8, 0, 200, 100, 200);
+			const rg = await runsFromCanvas(g, [['N', 1, 8]]);
+			const g0 = g.reads;
+			const wbG = new TightenWriteback(g.api(), rg);
+			await wbG.applyRun({ id: rg[0].id, prims: [L(0, 0, 50, 10), L(50, 10, 100, 0)], newLen: 102 });
+			await wbG.applyRun({ id: rg[1].id, prims: [L(0, 200, 50, 210), L(50, 210, 100, 200)], newLen: 102 });
+			const serialReads = g.reads - g0;
+			assert(batchReads < serialReads, `批量现读次数更少（${batchReads} < ${serialReads}）`);
+		}
+		{
+			// 同批里相邻的段（共享端点/T 接）自动拆桶，仍然全部回写成功
+			const f = new FakeEda();
+			f.seedLine('N', 1, 8, 0, 0, 50, 0);
+			f.seedLine('N', 1, 8, 50, 0, 100, 0);
+			f.seedLine('N', 1, 8, 50, 0, 50, 50);
+			const runs = await runsFromCanvas(f, [['N', 1, 8]]);
+			const wb = new TightenWriteback(f.api(), runs);
+			const out = await wb.applyBatch(runs.map(r => ({ id: r.id, prims: r.prims, newLen: r.origLen })));
+			assert(out.appliedCount === runs.length && !wb.halted, `相邻/${runs.length} 段拆桶后全部处理`);
+			assert((await wb.audit()).length === 0, '画布与模型一致');
+		}
+		{
+			// 批量中创建失败：整体回滚原几何并中止
+			const f = new FakeEda();
+			f.seedLine('N', 1, 8, 0, 0, 100, 0);
+			f.seedLine('N', 1, 8, 0, 200, 100, 200);
+			const before = snapshot(f);
+			const runs = await runsFromCanvas(f, [['N', 1, 8]]);
+			const wb = new TightenWriteback(f.api(), runs);
+			f.failAt = f.creates + 1;
+			const out = await wb.applyBatch([
+				{ id: runs[0].id, prims: [L(0, 0, 50, 10), L(50, 10, 100, 0)], newLen: 102 },
+				{ id: runs[1].id, prims: [L(0, 200, 50, 210), L(50, 210, 100, 200)], newLen: 102 },
+			]);
+			assert(!out.applied && out.rolledBack === true && wb.halted, '批量创建失败：回滚并中止');
+			assert(emitError(before.map(toPrim), snapshot(f).map(toPrim)) <= 1e-9, '批量失败后原几何完整恢复');
+		}
+	});
+
 	await describe('SerialQueue：严格按到达顺序串行', async () => {
 		const q = new SerialQueue();
 		const order: string[] = [];

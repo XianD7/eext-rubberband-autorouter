@@ -74,6 +74,15 @@ function wasmTighten(prims: RenderedPrim[], fixed: C.FixedPt[], opts: { taut?: b
 	core.loadWorld([]);
 	return core.tightenChain({ net: 'A', layer: 1, width: 10, selfGroup: 'run:0' }, prims, fixed, { taut: opts.taut !== false }, orig);
 }
+/** 展开 tightenRun / tightenBatch 为逐段更新（批次事件是多条一起拉紧的上报形式） */
+function runUpdates(events: TightenJobEvent[]): Array<{ id: number; prims: RenderedPrim[] | null }> {
+	const out: Array<{ id: number; prims: RenderedPrim[] | null }> = [];
+	for (const e of events) {
+		if (e.type === 'tightenRun') out.push({ id: e.id, prims: e.prims });
+		else if (e.type === 'tightenBatch') for (const it of e.items) out.push({ id: it.id, prims: it.prims });
+	}
+	return out;
+}
 async function job(input: Partial<TightenJobInput> & { runs: Run[] }): Promise<JobOut> {
 	const msg: TightenJobInput = {
 		type: 'tighten', drc, allPads: [], padShapes: {}, baseWorld: [], vias: [], ...input,
@@ -83,7 +92,7 @@ async function job(input: Partial<TightenJobInput> & { runs: Run[] }): Promise<J
 	await runTightenJob(msg, m => events.push(m), () => false);
 	const final = new Map<number, RenderedPrim[]>();
 	for (const r of input.runs) final.set(r.id, r.prims);
-	for (const e of events) if (e.type === 'tightenRun' && e.prims) final.set(e.id, e.prims);
+	for (const u of runUpdates(events)) if (u.prims) final.set(u.id, u.prims);
 	return { events, final, ms: Date.now() - t0, done: events.find(e => e.type === 'tightenDone') };
 }
 
@@ -548,7 +557,7 @@ describe('幂等：结果再拉一次几乎不变', async () => {
 	const t1 = runs.reduce((s, r) => s + len(out1.final.get(r.id)!), 0);
 	const t2 = runs.reduce((s, r) => s + len(out2.final.get(r.id)!), 0);
 	assert(Math.abs(t1 - t2) <= 0.5, `二次总长变化 ≤0.5mil（${t1.toFixed(3)} → ${t2.toFixed(3)}）`);
-	const adopted2 = out2.events.filter(e => e.type === 'tightenRun' && e.prims).length;
+	const adopted2 = runUpdates(out2.events).filter(e => e.prims).length;
 	console.log(`    （二次采纳 ${adopted2} 次）`);
 });
 
@@ -595,8 +604,23 @@ describe('取消：未处理的段也上报（null）并发 tightenDone', async 
 	const runs = [0, 1, 2].map(i => mkRun(i, 'A', poly('A', [[0, i * 50], [100, i * 50], [100, i * 50 + 30]])));
 	const events: TightenJobEvent[] = [];
 	await runTightenJob({ type: 'tighten', drc, allPads: [], padShapes: {}, baseWorld: [], vias: [], runs }, m => events.push(m), () => true);
-	const ids = new Set(events.filter(e => e.type === 'tightenRun').map(e => (e as any).id));
+	const ids = new Set(runUpdates(events).map(e => e.id));
 	assert(ids.size === 3 && events[events.length - 1].type === 'tightenDone', '取消后每段仍上报一次，最后是 tightenDone');
+});
+
+describe('多条同时拉紧： tightenBatch 批次上报且与逐段串行结果一致', async () => {
+	const runs = [0, 1, 2].map(i => mkRun(i, `N${i}`, poly(`N${i}`, [[0, i * 100], [50, i * 100 + 20], [100, i * 100]])));
+	const input = { runs };
+	const out = await job(input);
+	assert(out.events.some(e => e.type === 'tightenBatch' && e.items.length >= 2), '多段结果合并为 tightenBatch 上报');
+	(globalThis as any).__RB_TIGHTEN_SERIAL__ = true;
+	let serial: JobOut;
+	try { serial = await job(input); } finally { delete (globalThis as any).__RB_TIGHTEN_SERIAL__; }
+	assert(!serial.events.some(e => e.type === 'tightenBatch'), '串行对照开关只发逐段 tightenRun');
+	for (const r of runs) {
+		const a = out.final.get(r.id)!, b = serial.final.get(r.id)!;
+		assert(a.length === b.length && Math.abs(len(a) - len(b)) < 1e-9, `N${r.id} 批量/串行几何一致（${len(a).toFixed(3)} vs ${len(b).toFixed(3)}）`);
+	}
 });
 
 describe('splitRunsForTighten：<0.8mil 微图元不打断连续段', () => {
@@ -620,7 +644,7 @@ describe('可选阶段 2 / 整网重布（传入 PlanningEngine）：改拓扑�
 	const events: TightenJobEvent[] = [];
 	await runTightenJob({ type: 'tighten', drc, baseWorld: [], vias: [], ...input }, m => events.push(m), () => false, new PlanningEngine());
 	const final = new Map<number, RenderedPrim[]>([[0, input.runs[0].prims]]);
-	for (const e of events) if (e.type === 'tightenRun' && e.prims) final.set(e.id, e.prims);
+	for (const u of runUpdates(events)) if (u.prims) final.set(u.id, u.prims);
 	checkJob('阶段2', input, { events, final, ms: 0, done: events[events.length - 1] }, { sharp0: true });
 	assert(len(final.get(0)!) < 174, `A* 换到焊盘另一侧更短（${len(final.get(0)!).toFixed(2)}）`);
 	// 整网 MST：三焊盘网被布成远处 T 型大兜圈
@@ -681,7 +705,7 @@ describe('性能：~150 段 / 80 网合成板', async () => {
 	const out = await job(input);
 	console.log(`    ${runs.length} 段：${out.ms}ms，passes ${out.done?.passes}，采纳 ${out.done?.adopted}，省 ${Number(out.done?.saved).toFixed(0)}mil`);
 	assert(out.ms < 30000, `150 段在 30s 内（${out.ms}ms）`);
-	const reported = new Set(out.events.filter(e => e.type === 'tightenRun').map(e => (e as any).id));
+	const reported = new Set(runUpdates(out.events).map(e => e.id));
 	assert(reported.size === runs.length, '每段至少上报一次');
 	checkJob('合成板', input, out, { sharp0: true });
 });

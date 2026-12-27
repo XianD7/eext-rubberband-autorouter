@@ -57,8 +57,22 @@ export interface TightenJobInput {
 
 export type TightenKind = 'taut' | 'smooth' | 'solve' | null;
 
+export interface TightenRunUpdate {
+	id: number;
+	net: string;
+	prims: RenderedPrim[] | null;
+	oldLen: number;
+	newLen: number;
+	kind: TightenKind;
+}
+
 export type TightenJobEvent =
-	| { type: 'tightenRun'; id: number; net: string; prims: RenderedPrim[] | null; oldLen: number; newLen: number; kind: TightenKind }
+	| ({ type: 'tightenRun' } & TightenRunUpdate)
+	/**
+	 * 多条连续段同时拉紧的结果批次（默认每批 ≤16 段或 50ms）：
+	 * 主线程一次回写多条（同网同层同宽合并现读/校验），避免逐段往返与定时器节流拖慢。
+	 */
+	| { type: 'tightenBatch'; items: TightenRunUpdate[] }
 	| { type: 'viaMove'; net: string; oldX: number; oldY: number; x: number; y: number; dia: number; hole: number }
 	| { type: 'netRewrite'; net: string; prims: RenderedPrim[]; oldLen: number; newLen: number }
 	| {
@@ -71,6 +85,9 @@ export type TightenJobEvent =
 // ─────────────────────────────────────────────
 
 const MAX_PASSES = 4;
+/** 同时拉紧批次：最多收集这么多段或等这么久就发给主线程（避免逐段消息/回写往返） */
+const BATCH_MAX = 16;
+const BATCH_WINDOW_MS = 50;
 /** 阶段 2（A* 重解）总预算 */
 const SOLVE_BUDGET_MS = 25_000;
 const SOLVE_MAX_ATTEMPTS = 300;
@@ -322,12 +339,38 @@ export async function runTightenJob(
 	const maybeYield = async (): Promise<void> => {
 		if (Date.now() - lastYield > 25) { await yieldNow(); lastYield = Date.now(); }
 	};
+	// 多条一起拉紧：同一批的段在求解完成后合并成一条 tightenBatch 消息，
+	// 主线程的 TightenWriteback.applyBatch 按网/层/宽分组一次回写（现读、删旧、建新、校验），
+	// 不再每段各发一条消息、各等一次呼吸定时器（真机后台 setTimeout 节流 ~15ms/次）。
+	// 顺序仍严格保持在原 order / 原 pass 内，世界演化与逐段一致；串行对照可用
+	// globalThis.__RB_TIGHTEN_SERIAL__ = true。
+	const serialReport = !!(globalThis as any).__RB_TIGHTEN_SERIAL__;
+	const batchMaxRaw = Number((globalThis as any).__RB_TIGHTEN_BATCH_MAX__);
+	const batchMax = Number.isFinite(batchMaxRaw) && batchMaxRaw > 0
+		? Math.max(1, Math.floor(batchMaxRaw))
+		: BATCH_MAX;
+	const pendingReports: TightenRunUpdate[] = [];
+	let pendingSince = 0;
+	const flushReports = (): void => {
+		if (!pendingReports.length) return;
+		const items = pendingReports.splice(0, pendingReports.length);
+		pendingSince = 0;
+		if (items.length === 1) {
+			emit({ type: 'tightenRun', ...items[0] });
+		} else {
+			emit({ type: 'tightenBatch', items });
+		}
+	};
 	const report = (r: JobRun, prims: RenderedPrim[] | null): void => {
 		r.reported = true;
-		emit({
-			type: 'tightenRun', id: r.id, net: r.net, prims, oldLen: r.inputLen,
+		const item: TightenRunUpdate = {
+			id: r.id, net: r.net, prims, oldLen: r.inputLen,
 			newLen: prims ? chainLength(prims) : chainLength(r.cur), kind: prims ? r.kind : null,
-		});
+		};
+		if (serialReport) { emit({ type: 'tightenRun', ...item }); return; }
+		if (!pendingSince) pendingSince = Date.now();
+		pendingReports.push(item);
+		if (pendingReports.length >= batchMax || Date.now() - pendingSince >= BATCH_WINDOW_MS) flushReports();
 	};
 
 	/** 阶段 1（拉紧 + 圆角，同伦不变）；采纳后迭代到不动点 */
@@ -389,11 +432,15 @@ export async function runTightenJob(
 				if ((firstReport && pass === 1) || changed) report(r, changed);
 				await maybeYield();
 			}
+			flushReports();
 			dirty = next;
 		}
 	};
 
 	await runPasses(dirty, MAX_PASSES, true);
+	flushReports();
+
+	flushReports();
 
 	// ── 阶段 1.5：过孔位置优化 ──
 	// 过孔是换层节点：两条不同层 run 在过孔处固定成段边界，只拉走线永远够不到「把过孔
@@ -583,6 +630,7 @@ export async function runTightenJob(
 	}
 	// 取消时补报未处理的段（进度计数）
 	for (const r of runs) if (!r.reported) report(r, null);
+	flushReports();
 
 	// ── 阶段 2：明显绕路的子段 A* 重解（在阶段 1 收敛、邻居都已拉紧之后做） ──
 	// 重解采纳后邻居会让出新空间，重复「重解 → 拉紧」直到重解不再采纳（≤3 轮）
@@ -628,6 +676,7 @@ export async function runTightenJob(
 		}
 	}
 
+	flushReports();
 	let adopted = 0, saved = 0, rounded = 0, solved = 0;
 	for (const r of runs) {
 		if (!r.adopted) continue;

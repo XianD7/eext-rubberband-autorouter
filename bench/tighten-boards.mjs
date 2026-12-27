@@ -542,6 +542,9 @@ export async function tightenPass({ code, board, nets, vias, world = 'clean', ti
 			if (hit) { hit.x = m.x; hit.y = m.y; }
 		}
 		else if (m.type === 'tightenRun') { if (m.prims && m.prims.length) { cur.set(m.id, m.prims); reported.add(m.id); } }
+		else if (m.type === 'tightenBatch') {
+			for (const it of m.items ?? []) if (it.prims && it.prims.length) { cur.set(it.id, it.prims); reported.add(it.id); }
+		}
 		else if (m.type === 'netRewrite') { if (m.prims && m.prims.length) override.set(m.net, m.prims); }
 		else if (m.type === 'tightenDone') done = m;
 	}

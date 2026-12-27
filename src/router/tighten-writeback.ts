@@ -175,6 +175,24 @@ function bboxOf(p: RenderedPrim): BBox {
 	return b;
 }
 
+/** 多条图元的外包盒（pad 取 margin 用于邻接判断） */
+function bboxOfMany(prims: RenderedPrim[], pad = 0): BBox | null {
+	if (!prims.length) return null;
+	let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+	for (const p of prims) {
+		const b = bboxOf(p);
+		x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0);
+		x1 = Math.max(x1, b.x1); y1 = Math.max(y1, b.y1);
+	}
+	return { x0: x0 - pad, y0: y0 - pad, x1: x1 + pad, y1: y1 + pad };
+}
+
+function bboxesNear(a: BBox | null, b: BBox | null): boolean {
+	if (!a || !b) return false;
+	return !(a.x1 < b.x0 || b.x1 < a.x0 || a.y1 < b.y0 || b.y1 < a.y0);
+}
+
+
 const bbNear = (a: BBox, b: BBox, tol: number): boolean =>
 	!(a.x0 > b.x1 + tol || b.x0 > a.x1 + tol || a.y0 > b.y1 + tol || b.y0 > a.y1 + tol);
 const bbHas = (b: BBox, q: Pt, tol: number): boolean =>
@@ -947,6 +965,14 @@ export interface ApplyOutcome {
 	overBudget?: boolean;
 }
 
+/** applyBatch 汇总：一次消息里多条连续段的回写结果 */
+export interface BatchOutcome extends ApplyOutcome {
+	/** 本批实际写入成功的段数 */
+	appliedCount: number;
+	/** 本批超出误差预算未写入的段数 */
+	overBudgetCount: number;
+}
+
 /** 回写汇总（全部按「段」计，保证 adopted ≤ total） */
 export interface WbSummary {
 	/** 总段数 */
@@ -1278,6 +1304,104 @@ export class TightenWriteback {
 		return { applied: true };
 	}
 
+	/**
+	 * 同时回写一批连续段（多条一起拉紧）：同网同层同宽且几何互不相邻的段合并为一次
+	 * 画布事务（一次现读 + 一次删旧 + 一次建新 + 一次校验），显著减少主线程 EDA IO；
+	 * 相邻/重叠的段自动拆开逐段回写，语义与逐条 applyRun 完全一致（失败即恢复并中止）。
+	 */
+	async applyBatch(items: RunMsg[]): Promise<BatchOutcome> {
+		const skippedAll = (): BatchOutcome => {
+			this.ignoredCount += items.length;
+			return { applied: false, appliedCount: 0, overBudgetCount: 0, ignored: true };
+		};
+		if (this.haltedFlag) return skippedAll();
+		let appliedCount = 0, overBudgetCount = 0, rolledBack = false;
+		// 同一批里同一 run 重复出现（极少，跨 pass 聚合时才可能）：保留最后一条带改动的结果
+		const byId = new Map<number, RunMsg>();
+		for (const it of items) {
+			const prev = byId.get(it.id);
+			if (!prev || (it.prims && it.prims.length)) byId.set(it.id, it);
+		}
+		const changed: Array<{ r: WbRun; prims: RenderedPrim[]; msg: RunMsg }> = [];
+		for (const msg of byId.values()) {
+			const r = this.runs.get(msg.id);
+			if (!r) continue;
+			this.seen.add(msg.id);
+			if (!msg.prims || !msg.prims.length) continue;
+			if (r.superseded) continue;
+			changed.push({ r, prims: msg.prims, msg });
+		}
+		if (!changed.length) return { applied: false, appliedCount: 0, overBudgetCount: 0 };
+		const groups = new Map<string, typeof changed>();
+		for (const it of changed) {
+			const key = `${it.r.net}\u0000${it.r.layer}\u0000${it.r.width}`;
+			const arr = groups.get(key);
+			if (arr) arr.push(it); else groups.set(key, [it]);
+		}
+		const applySingle = async (it: { r: WbRun; prims: RenderedPrim[]; msg: RunMsg }): Promise<void> => {
+			if (this.haltedFlag) return;
+			const res = await this.rewrite(it.r.net, it.r.layer, it.r.width, [it.r], it.prims);
+			if (res.overBudget) { this.onOverBudget(`网络 ${it.r.net} 段 ${it.r.id}`, res); overBudgetCount++; return; }
+			if (!res.ok) {
+				this.onWriteFailed(`网络 ${it.r.net} 段 ${it.r.id}`, [it.r.id], res);
+				rolledBack = true;
+				return;
+			}
+			it.r.prims = res.model;
+			if (Number.isFinite(it.msg.newLen)) it.r.curLen = it.msg.newLen!;
+			this.adoptedKeys.add(it.r.id);
+			if (res.verified) this.verifiedKeys.add(it.r.id);
+			appliedCount++;
+		};
+		for (const group of groups.values()) {
+			if (this.haltedFlag) break;
+			// 组内按几何邻接关系分桶：bbox 不相邻的段才能合并成一次画布事务
+			const buckets: typeof group[] = [];
+			const bounds = group.map(it => bboxOfMany([...it.r.prims, ...it.prims], 2));
+			for (let i = 0; i < group.length; i++) {
+				const fit = buckets.find(b => b.every(o => !bboxesNear(bboxOfMany([...o.r.prims, ...o.prims], 2), bounds[i])));
+				if (fit) fit.push(group[i]); else buckets.push([group[i]]);
+			}
+			for (const bucket of buckets) {
+				if (this.haltedFlag) break;
+				if (bucket.length === 1) { await applySingle(bucket[0]); continue; }
+				const res = await this.rewriteMany(bucket[0].r.net, bucket[0].r.layer, bucket[0].r.width, bucket);
+				if (res.fallback) {
+					for (const it of bucket) { if (this.haltedFlag) break; await applySingle(it); }
+					continue;
+				}
+				if (!res.ok) {
+					rolledBack = true;
+					this.onWriteFailed(`网络 ${bucket[0].r.net} 段 ${bucket.map(q => q.r.id).join(',')}`, bucket.map(q => q.r.id), {
+						ok: false, model: [], verified: false, error: res.error ?? '批量回写失败',
+						restored: res.restored, issues: res.issues,
+					});
+					break;
+				}
+				for (const rr of res.entries ?? []) {
+					const { it, ok, verified, overBudget, model } = rr;
+					if (overBudget) {
+						this.onOverBudget(`网络 ${it.r.net} 段 ${it.r.id}`, { ok: false, model: [], verified: false, overBudget: true,
+							error: `写出几何偏离求解结果超出回写误差预算 ${WRITER_ERR}mil（未改动画布）` });
+						overBudgetCount++;
+						continue;
+					}
+					if (!ok) continue;
+					it.r.prims = model;
+					if (Number.isFinite(it.msg.newLen)) it.r.curLen = it.msg.newLen!;
+					this.adoptedKeys.add(it.r.id);
+					if (verified) this.verifiedKeys.add(it.r.id);
+					appliedCount++;
+				}
+			}
+		}
+		return {
+			applied: appliedCount > 0, appliedCount, overBudgetCount,
+			rolledBack: rolledBack || undefined,
+			ignored: false,
+		};
+	}
+
 	async applyNetRewrite(msg: NetRewriteMsg): Promise<ApplyOutcome> {
 		if (this.haltedFlag) return this.ignore();
 		const ids = this.byNet.get(msg.net);
@@ -1376,6 +1500,91 @@ export class TightenWriteback {
 	 * 把 rs 这几段（同网同层同线宽）的当前几何换成 newPrims：
 	 * 误差预算检查 → 现读（记下写前就不一致的其它模型铜）→ 按几何删旧 → 建新 → 现读校验；失败则恢复原走线。
 	 */
+	/**
+	 * 批量重写：同一网/层/宽、几何互不相邻的若干段合并一次画布事务。
+	 * 返回 fallback=true 时调用方退回逐段 rewrite（任一图元无效/超误差预算/无新图元）。
+	 */
+	private async rewriteMany(
+		net: string, layer: number, width: number,
+		entries: Array<{ r: WbRun; prims: RenderedPrim[]; msg: RunMsg }>,
+	): Promise<{
+		fallback?: boolean;
+		ok?: boolean;
+		error?: string;
+		restored?: boolean;
+		issues?: CopperIssue[];
+		entries?: Array<{ it: { r: WbRun; prims: RenderedPrim[]; msg: RunMsg }; ok: boolean; verified: boolean; overBudget?: boolean; model: RenderedPrim[] }>;
+	}> {
+		const workIds = new Set(entries.map(e => e.r.id));
+		const others = this.netModel(net, workIds);
+		const blockers = others.map(o => o.prim);
+		// 每条各自生成写出计划；blockers 已含其它段（同网同层同宽）
+		const plans: Array<{ it: { r: WbRun; prims: RenderedPrim[]; msg: RunMsg }; plan: EmitPlan; model: ModelItem[]; oldItems: ModelItem[] }> = [];
+		for (const it of entries) {
+			const oldItems = it.r.prims.map(p => ({ prim: p, width: it.r.width }));
+			const plan = planEmit(it.prims, net, layer, blockers);
+			if (!plan || !plan.calls.length) return { fallback: true };
+			const err = emitError(it.prims.map(p => ({ ...p, net, layer })), plan.model);
+			if (!(err <= WRITER_ERR)) return { fallback: true };
+			plans.push({ it, plan, model: plan.model.map(p => ({ prim: p, width })), oldItems });
+		}
+		const results: Array<{ it: { r: WbRun; prims: RenderedPrim[]; msg: RunMsg }; ok: boolean; verified: boolean; overBudget?: boolean; model: RenderedPrim[] }> =
+			entries.map(e => ({ it: e, ok: true, verified: false, model: e.r.prims }));
+		// 不碰仍与原几何相同的段
+		const work = plans.filter(p => !sameGeometry(p.model, p.oldItems, NOOP_TOL_MIL));
+		if (!work.length) return { ok: true, entries: results };
+		const workRuns = work.map(p => p.it.r);
+		const workIds2 = new Set(workRuns.map(r => r.id));
+		const othersWork = this.netModel(net, workIds2);
+		// 用「真正不参与写入的同网铜」重算 blockers/模型（含本次无改动的段）
+		const blockersWork = othersWork.map(o => o.prim);
+		const workPlans = work.map(w => {
+			const plan = planEmit(w.it.prims, net, layer, blockersWork);
+			if (!plan || !plan.calls.length) return null;
+			const err = emitError(w.it.prims.map(p => ({ ...p, net, layer })), plan.model);
+			if (!(err <= WRITER_ERR)) return null;
+			return { it: w.it, plan, model: plan.model.map(p => ({ prim: p, width })), oldItems: w.oldItems };
+		});
+		if (workPlans.some(w => !w)) return { fallback: true };
+		const workFinal = workPlans as Array<{ it: { r: WbRun; prims: RenderedPrim[]; msg: RunMsg }; plan: EmitPlan; model: ModelItem[]; oldItems: ModelItem[] }>;
+		const oldItems = workFinal.flatMap(p => p.oldItems);
+		const newItems = workFinal.flatMap(p => p.model);
+		const calls = workFinal.flatMap(p => p.plan.calls);
+		this.touched.add(net);
+		let error = '';
+		let preBad = new Set<ModelItem>();
+		try {
+			const canvas = await readNetCopper(this.api, net, this.defaultWidth);
+			preBad = new Set(othersWork.filter(o => uncoveredPoint(o, canvas)));
+			if (preBad.size) {
+				this.log?.(`网络 ${net} 有 ${preBad.size} 个模型图元写前就与画布不一致（不计入本次校验，结束核对如实上报）`, 'warn');
+			}
+			const oldSet = new PathSet(oldItems), othSet = new PathSet(othersWork);
+			const explSet = new PathSet([...oldItems, ...othersWork]);
+			const del = canvas.filter(c =>
+				canvasSamples(c).some(q => oldSet.has(q, c.layer) && !othSet.has(q, c.layer)) && !explSet.outside(c.prim, c.layer));
+			await this.deleteItems(del);
+			for (const c of calls) await this.create(net, c, width);
+			const chk = await this.checkAndRepair(net, newItems, othersWork, oldItems, preBad);
+			if (!chk.missing.length && !chk.extra.length) {
+				for (const p of workFinal) {
+					const idx = results.findIndex(r => r.it === p.it);
+					if (idx >= 0) { results[idx].model = p.plan.model; results[idx].verified = true; }
+				}
+				return { ok: true, entries: results };
+			}
+			const issues = [
+				...chk.missing.map(x => ({ net, layer: x.m.prim.layer, kind: 'missing' as const, x: x.at.x, y: x.at.y })),
+				...chk.extra,
+			];
+			error = '写后校验不符：' + formatIssues(issues);
+		} catch (err) {
+			error = '创建/读取失败：' + (err instanceof Error ? err.message : String(err));
+		}
+		const rb = await this.restore(net, layer, width, oldItems, newItems, othersWork, preBad);
+		return { ok: false, error, restored: rb.restored, issues: rb.issues, entries: results };
+	}
+
 	private async rewrite(net: string, layer: number, width: number, rs: WbRun[], newPrims: RenderedPrim[]): Promise<WriteResult> {
 		const exclude = new Set(rs.map(q => q.id));
 		const oldItems: ModelItem[] = rs.flatMap(q => q.prims.map(p => ({ prim: p, width: q.width })));
