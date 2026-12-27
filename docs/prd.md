@@ -70,13 +70,14 @@
 
 ## 3. 性能（visibility-router.ts / planning-engine.ts / WASM 内核）
 
-- **WASM 内核**（同一 `dist/rb-solver.wasm`，四组 ABI 共用 4MB/8MB 缓冲）：
+- **WASM 内核**（同一 `dist/rb-solver.wasm`，五组 ABI 共用 4MB/8MB 缓冲）：
   - `rb_solve`：可视图切点图 + Dijkstra；
   - `rb_tw_*`：拉紧核心（精确世界 / 校验 / 拓扑点与松弛 / 切线圆弧渲染 / 圆角 /
     tightenChain / tightenCandidate）；
   - `rb_gr_*`：网格 A* / Lazy Theta* 兜底；
-  - `rb_ng_*`：全局协商网格（PathFinder 式多网协商）。
-  四组内核全部固定 WASM，没有任何 TS 回退：未加载/输入不合法/单次失败一律判无解（或本次不采纳）。
+  - `rb_ng_*`：全局协商网格（PathFinder 式多网协商）；
+  - `rb_geo_*`：几何批处理（焊盘净距违规采样计数、铜皮级连通判定）。
+  五组内核全部固定 WASM，没有任何 TS 回退：未加载/输入不合法/单次失败一律判无解（或本次不采纳）。
   原 TS 回退实现（`solveMulti`、`gridRouteCore`、`negotiatedGridRoute`、`tightenChain`/`tightenCandidate`）
   与 TS↔WASM 对拍测试已删除；离线测试/脚本通过 `src/router/offline-wasm.ts` 注册内核。
 - **弧长参数化一致性**：WASM 弧步进按 `sign(sweep)·s/r` 推进角度（与 TS `primAt` 一致），

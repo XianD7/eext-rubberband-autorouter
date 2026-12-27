@@ -33,29 +33,31 @@
         │ 结构化克隆
         ▼
 Web Worker  src/worker/planning-worker.ts（构建期内联为 IIFE 字符串）
-  └ PlanningEngine.plan()   纯几何、零 eda.* 依赖
+  └ PlanningEngine（planning-engine.ts 状态 + planning-engine-*.ts 原型混入，单文件 ≤1200 行）
+       ├ plan/order/route/... 主流程与各阶段编排（纯几何、零 eda.* 依赖）
        ├ visibility-router   可视图 + Dijkstra（形态好：切线 + 绕行圆弧）← WASM rb_solve
        ├ wasm-grid           网格 A* / Lazy Theta*（可达性兜底）← WASM rb_gr_*
        ├ wasm-ngrid-abi      全局协商网格类型与 ABI（PathFinder 式，多网同时让位）← WASM rb_ng_*
        ├ edge-router         焊盘出线几何（出线候选 + 切线圆角）
        ├ tighten-core        拉紧核心（世界/校验/拉紧/圆角）← WASM rb_tw_*
        ├ tighten-job         拉紧编排（阶段 1.5 过孔位置优化）→ tighten-writeback
+       ├ wasm-geo            几何批处理（焊盘净距违规计数 / 铜皮连通）← WASM rb_geo_*
        └ spatial-index       纯加速索引（不改变任何判定结果）
 ```
 
 RRouter 全部求解内核**固定为 WASM，没有任何 TS 回退**：未加载 / 输入非法 / 单次失败一律判无解或本次不采纳（原 `src/router/solver-config.ts` 已删除）。
 与界面上的「布线引擎选择」（RRouter / JRouter / HRouter，管的是「**谁来布**」）是不同层次，别混。
 
-WASM 内核全部打进同一个 `dist/rb-solver.wasm`，分四组 ABI 共用 `in_buf` / `out_buf`：
+WASM 内核全部打进同一个 `dist/rb-solver.wasm`，分五组 ABI 共用 `in_buf` / `out_buf`：
 `rb_solve`（可视图求解，注入点 `visibility-router.ts` 的 `solveMulti()` / `setPathSolver`）、
 `rb_tw_*`（拉紧核心，`wasm-tighten.ts`）、`rb_gr_*`（网格 A*，`wasm-grid.ts`）、
-`rb_ng_*`（协商网格，`wasm-ngrid.ts`）。上游管道/走廊裁剪与下游净距复验仍留 TS，
+`rb_ng_*`（协商网格，`wasm-ngrid.ts`）、`rb_geo_*`（焊盘违规计数 / 铜皮连通，`wasm-geo.ts`）。上游管道/走廊裁剪与下游净距复验仍留 TS，
 WASM 只替换各内核的热点算法。寻路与拉紧的阶段 2/3 自动复用同一注入点
 （拉紧是独立 Worker 实例，拓扑路由在两条链上都做了 `tryInitWasm` 握手）。
 ABI 契约：`docs/wasm-solver-abi.md`；产物经 `eda.sys_FileSystem.getExtensionFile`
 读取，主线程 → postMessage → Worker（扩展沙箱内 fetch 被禁用、XHR 未定义，这是唯一可行路径）。
-四组内核均无 TS 回退：未加载 / 输入非法 / 单次失败直接判无解（或本次不采纳）。
-生产由 Worker `init-wasm` 注册；离线测试/脚本经 `src/router/offline-wasm.ts` 加载 `wasm/rb-solver.wasm` 注册四组内核。
+五组内核均无 TS 回退：未加载 / 输入非法 / 单次失败直接判无解（或本次不采纳）。
+生产由 Worker `init-wasm` 注册；离线测试/脚本经 `src/router/offline-wasm.ts` 加载 `wasm/rb-solver.wasm` 注册五组内核。
 
 WASM 源码在 `wasm/`（MoonBit 工程，wasm-linear-memory 后端；`moon.pkg` 用
 `pkgtype(kind: "foreign_library")` + `export-memory-name: "memory"`）。改源码后
@@ -91,7 +93,7 @@ npm install
 npm run watch     # 监听构建
 npm run build     # build:wasm + esbuild + 打包 .eext（不改版本号）
 npm run build:dev # 测试打包：版本号追加 -月日时分
-npm run build:wasm # 编译 wasm/ 下的 MoonBit 内核（求解/拉紧/网格/协商网格）→ wasm/rb-solver.wasm + dist/（无 moon 则跳过）
+npm run build:wasm # 编译 wasm/ 下的 MoonBit 内核（求解/拉紧/网格/协商网格/几何批处理）→ wasm/rb-solver.wasm + dist/（PATH 与 ~/.moon/bin 均无 moon 则跳过）
 npm run package   # 只打包
 npm test          # 串行跑 test/ 下全部 *-test.ts
 npx tsc --noEmit -p tsconfig.json   # 类型检查

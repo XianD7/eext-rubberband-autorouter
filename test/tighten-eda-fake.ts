@@ -51,6 +51,12 @@ export class FakeEda {
 	overlapKeepsRemainder = false;
 	/** 读图元（listLines / listArcs）时抛异常的开关（测试终检读失败） */
 	failReads = false;
+	/** 模拟真机 pcb_PrimitiveVia.create 返回对象/空串（无可读 id） */
+	emptyCreateViaId = false;
+	/** 是否暴露官方 modify（原地改坐标）；默认 false 保留删旧建新回退路径测试 */
+	useModifyVia = false;
+	/** 下一次 modifyVia 抛异常（测试 modify 失败回滚） */
+	failModify = false;
 
 	private nid(p: string): string { return `${p}${++this.seq}`; }
 
@@ -73,7 +79,7 @@ export class FakeEda {
 		if (!net) throw new Error('via without net');
 		const id = this.nid('V');
 		this.vias.push({ net, x, y, hole, dia, id });
-		return id;
+		return this.emptyCreateViaId ? '' : id;
 	}
 
 	deleteVias(ids: string[]): boolean {
@@ -82,6 +88,14 @@ export class FakeEda {
 			const i = this.vias.findIndex(v => v.id === id);
 			if (i >= 0) this.vias.splice(i, 1);
 		}
+		return true;
+	}
+
+	modifyVia(id: string, x: number, y: number): boolean {
+		if (this.failModify) { this.failModify = false; throw new Error('modify fault'); }
+		const v = this.vias.find(q => q.id === id);
+		if (!v) return false;
+		v.x = x; v.y = y;
 		return true;
 	}
 
@@ -184,7 +198,7 @@ export class FakeEda {
 	}
 
 	api(): WritebackApi {
-		return {
+		const api: WritebackApi = {
 			createLine: async (n, ly, sx, sy, ex, ey, w) => this.createLine(n, ly, sx, sy, ex, ey, w),
 			createArc: async (n, ly, sx, sy, ex, ey, deg, w) => this.createArc(n, ly, sx, sy, ex, ey, deg, w),
 			deleteLines: async (ids) => this.deleteLines(ids),
@@ -195,6 +209,8 @@ export class FakeEda {
 			deleteVias: async (ids) => this.deleteVias(ids),
 			listVias: async (n) => this.listVias(n),
 		};
+		if (this.useModifyVia) api.modifyVia = async (id, x, y) => this.modifyVia(id, x, y);
+		return api;
 	}
 
 	// ── 合并 / 拆分 ──

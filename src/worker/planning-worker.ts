@@ -16,6 +16,7 @@ import { setPathSolver } from '../router/path-solver';
 import { setTightenWasm } from '../router/wasm-tighten';
 import { setGridWasm } from '../router/wasm-grid';
 import { setNgridWasm } from '../router/wasm-ngrid';
+import { setGeoWasm } from '../router/wasm-geo';
 
 interface PlanMessage {
 	type: 'plan';
@@ -97,6 +98,7 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 				setTightenWasm(wasmSolver.exports as any);
 				setGridWasm(wasmSolver.exports as any);
 				setNgridWasm(wasmSolver.exports as any);
+				setGeoWasm(wasmSolver.exports as any);
 				const handle = wasmSolver;
 				// 包装一层日志：首个求解成功 / 每 100 次统计 / 无解或失败，写进进度窗运行日志
 				let firstOk = false;
@@ -131,6 +133,8 @@ ctx.onmessage = async (event: MessageEvent<IncomingMessage>) => {
 				setTightenWasm(null);
 				setGridWasm(null);
 				setNgridWasm(null);
+			setGeoWasm(null);
+				setGeoWasm(null);
 				wasmInitError = 'WASM 模块加载失败（缺导出或实例化异常）';
 				setPathSolver(null);
 				console.warn('[RRouter] [WASM] Worker：WASM 模块加载失败，禁止回退');

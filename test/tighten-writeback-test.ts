@@ -903,6 +903,44 @@ async function main(): Promise<void> {
 			const out = await wb.applyViaMove(msg);
 			assert(out.applied === true && !wb.halted, '幂等重放：目标已有孔且原位无孔 → applied');
 		}
+		{
+			// 真机 pcb_PrimitiveVia.create 可能返回对象/空串：不能因「没拿到 id」误判失败并中止整轮拉紧
+			const f = new FakeEda();
+			f.addVia('N', 100, 100, 12, 24);
+			f.emptyCreateViaId = true;
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ });
+			const out = await wb.applyViaMove(msg);
+			const v = f.vias.find(q => q.net === 'N');
+			assert(out.applied === true && !wb.halted, 'create 返回空 id：以现读校验为准，仍视为移动成功');
+			assert(!!v && Math.abs(v.x - 150) < 1e-9 && Math.abs(v.y - 120.1) < 1e-9, 'create 返回空 id：过孔已落到目标位');
+		}
+		{
+			// 官方 modify 原地改坐标优先：不删旧建新、图元 id 保持不变
+			const f = new FakeEda();
+			f.useModifyVia = true;
+			const id = f.addVia('N', 100, 100, 12, 24);
+			const c0 = f.creates, d0 = f.deletes;
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ });
+			const out = await wb.applyViaMove(msg);
+			const v = f.vias.find(q => q.id === id);
+			assert(out.applied === true && !wb.halted, 'modify 路径：返回 applied');
+			assert(!!v && Math.abs(v.x - 150) < 1e-9 && Math.abs(v.y - 120.1) < 1e-9, 'modify 路径：过孔原地改到目标位且 id 不变');
+			assert(f.creates === c0 && f.deletes === d0, 'modify 路径：不做 create/delete');
+		}
+		{
+			// modify 抛异常：回滚确认原孔仍在原位，并中止整轮
+			const f = new FakeEda();
+			f.useModifyVia = true;
+			const id = f.addVia('N', 100, 100, 12, 24);
+			f.failModify = true;
+			let halted = 0;
+			const wb = new TightenWriteback(f.api(), [], () => { /* */ }, () => { halted++; });
+			const out = await wb.applyViaMove(msg);
+			const v = f.vias.find(q => q.id === id);
+			assert(out.applied === false && out.rolledBack === true, 'modify 失败：返回 rolledBack');
+			assert(!!v && Math.abs(v.x - 100) < 1e-9 && Math.abs(v.y - 100) < 1e-9, 'modify 失败：原过孔留在原位');
+			assert(wb.halted && halted === 1, 'modify 失败：进入中止态');
+		}
 	});
 
 	await describe('SerialQueue：严格按到达顺序串行', async () => {

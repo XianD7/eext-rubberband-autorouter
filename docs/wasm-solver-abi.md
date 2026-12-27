@@ -1,11 +1,12 @@
 # WASM 内核 ABI 契约 v1
 
-本契约定义橡皮筋布线器的 WASM 内核接口（同一个模块实例、独立 magic/版本的四组 ABI）：
+本契约定义橡皮筋布线器的 WASM 内核接口（同一个模块实例、独立 magic/版本的五组 ABI）：
 
 - `rb_solve`（第 1~8 节）：可视图最短路求解内核（RRouter 求解器，固定 WASM、无 TS 回退）；
 - `rb_tw_*`（第 9 节）：拉紧内核（紧致世界 / 校验 / 拉紧链 / 圆角）；
 - `rb_gr_*`（第 10 节）：网格 A* / Lazy Theta* 寻路内核；
-- `rb_ng_*`（第 11 节）：全局协商网格内核。
+- `rb_ng_*`（第 11 节）：全局协商网格内核；
+- `rb_geo_*`（第 12 节）：几何批处理内核（焊盘净距违规计数 / 铜皮连通判定）。
 
 实现方（MoonBit / Rust / C / 其它）只需满足对应契约，即可作为 RRouter 的内核。
 
@@ -240,3 +241,14 @@ Worker 握手后自动注册；`PlanningEngine.ngridSolver` 固定走 WASM，缺
 未加载时返回 `ok:false`（无 TS 回退）。已知差异：WASM 不读墙钟、不回调 `isCancelled`/`log`/`debug`，
 仅按确定性迭代/扩展上限停止（`maxIter`/`maxExpand`/`maxTotalExpand`）。
 回归：`test/routing-twinpad-test.ts`（整机协商网格收尾）。
+
+## 12. 几何批处理扩展（`rb_geo_*`，同一模块实例）
+
+宿主封装：`src/router/wasm-geo.ts` / `src/router/wasm-geo-abi.ts`；MoonBit：`wasm/src/solver/geo_wasm.mbt` / `geo_wasm_api.mbt`。
+固定 WASM，无 TS 回退：未注册/版本不符/超缓冲/非法输出时，焊盘违规计数按 1（保守判违规）、连通判 false。
+
+- `rb_geo_abi_version() -> i32`：ABI 版本（1）。
+- `rb_geo_pad_violations() -> i32`：输入头 32B（magic `'GEO1'`=0x314F4547、version、primCount、padCount、halfW f64、trackToPad f64）+ prims(48B×N)+pads(64B×M)；输出头 16B（magic、version、badCount u32）。
+- `rb_geo_copper_connected() -> i32`：输入头 32B（magic、version、primCount、viaCount、padCount、reserved、width f64）+ prims(48B×N)+vias(24B×V)+pads(64B×M)；输出头 16B（magic、version、value u32: 1 连通 / 0 不连通）。
+
+布局细节见 `wasm-geo-abi.ts` 与 `geo_wasm_api.mbt` 顶部注释（prim 48B、pad 64B、via 24B）。

@@ -50,6 +50,12 @@ export interface WritebackApi {
 	createVia(net: string, x: number, y: number, hole: number, dia: number): Promise<string>;
 	deleteVias(ids: string[]): Promise<unknown>;
 	listVias(net: string): Promise<any[]>;
+	/**
+	 * 原地移动过孔（可选）：委托 EDA pcb_PrimitiveVia.modify(id, { x, y })。
+	 * 返回 false 表示宿主版本无 modify，调用方退回「删旧建新」。返回 true 后
+	 * 仍由 applyViaMove 现读坐标校验是否真的落位。
+	 */
+	modifyVia?(id: string, x: number, y: number): Promise<boolean>;
 }
 
 /** 几何匹配容差（mil）：覆盖弧读回 0.1mil / 0.1° 取整带来的偏差 */
@@ -1137,9 +1143,15 @@ export class TightenWriteback {
 		const tx = snapGrid(msg.x), ty = snapGrid(msg.y);
 		const ox = snapGrid(msg.oldX), oy = snapGrid(msg.oldY);
 		if (Math.hypot(tx - ox, ty - oy) < 0.05) return { applied: true };
-		const posOf = (v: any): Pt => ({
-			x: Number(v?.x ?? v?.center?.x), y: Number(v?.y ?? v?.center?.y),
-		});
+		const posOf = (v: any): Pt => {
+			const st = (name: string): unknown => {
+				try { return typeof v?.[name] === 'function' ? v[name]() : undefined; } catch { return undefined; }
+			};
+			return {
+				x: Number(v?.x ?? v?.center?.x ?? st('getState_X')),
+				y: Number(v?.y ?? v?.center?.y ?? st('getState_Y')),
+			};
+		};
 		const readVias = async (): Promise<any[]> => ((await this.api.listVias(net)) ?? [])
 			.filter((v: any) => String(v?.net ?? '') === net);
 		const hit = (vias: any[], x: number, y: number, tol = 0.35): any[] => vias.filter(v => {
@@ -1161,36 +1173,84 @@ export class TightenWriteback {
 			return this.failViaMove(net, `目标位置 (${tx},${ty}) 已有同网过孔`, true);
 		}
 		const oldV = oldHits[0];
-		const oldId = String(oldV?.primitiveId ?? oldV?.id ?? '');
-		const hole = Number(oldV?.holeDiameter ?? oldV?.hole ?? msg.hole) || msg.hole;
-		const dia = Number(oldV?.diameter ?? oldV?.viaDiameter ?? msg.dia) || msg.dia;
+		let oldId = String(oldV?.primitiveId ?? oldV?.id ?? '');
+		if (!oldId) {
+			try {
+				const gid = oldV?.getState_PrimitiveId?.();
+				if (typeof gid === 'string') oldId = gid;
+			} catch { /* ignore */ }
+		}
+		const stateNum = (name: string): number | undefined => {
+			try {
+				const fn = oldV?.[name];
+				const val = typeof fn === 'function' ? fn.call(oldV) : undefined;
+				return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
+			} catch { return undefined; }
+		};
+		const hole = Number(oldV?.holeDiameter ?? oldV?.hole ?? stateNum('getState_HoleDiameter') ?? msg.hole) || msg.hole;
+		const dia = Number(oldV?.diameter ?? oldV?.viaDiameter ?? stateNum('getState_Diameter') ?? msg.dia) || msg.dia;
 		if (!oldId) return this.failViaMove(net, `原过孔 (${msg.oldX},${msg.oldY}) 缺少图元 id`, true);
-		try { await this.api.deleteVias([oldId]); } catch { /* 由后续现读与恢复判定 */ }
-		try {
-			const newId = await this.api.createVia(net, tx, ty, hole, dia);
-			if (!newId) throw new Error('创建未返回图元 id');
+		const verifyMove = async (): Promise<void> => {
 			const after = await readVias();
 			if (hit(after, ox, oy, 0.35).length) throw new Error('旧过孔仍存在');
 			if (!hit(after, tx, ty, 0.35).length) throw new Error('新过孔未落在目标位置');
+		};
+		try {
+			// 首选官方 modify 原地改坐标：不删旧建新，保留图元 id/网络/尺寸，
+			// 也不受 EDA create 合并/拆分或返回值不是 id 的影响。
+			let moved = false;
+			if (this.api.modifyVia) {
+				const ok = await this.api.modifyVia(oldId, tx, ty);
+				if (ok) {
+					await verifyMove();
+					moved = true;
+				}
+			}
+			if (!moved) {
+				try { await this.api.deleteVias([oldId]); } catch { /* 由后续现读与恢复判定 */ }
+				// create 的返回值不一定是字符串 id（真机返回图元对象/空串）：成功与否现读校验兜底
+				await this.api.createVia(net, tx, ty, hole, dia);
+				await verifyMove();
+			}
 			this.touched.add(net);
 			return { applied: true };
 		} catch (err) {
 			const reason = err instanceof Error ? err.message : String(err);
-			// 回滚：删掉可能已建出的新孔 → 确认原位有孔（没有则按原参数重建）
+			// 回滚：先把 modify 改走的旧孔原地改回；否则删掉可能已建出的新孔 →
+			// 确认原位有孔（没有则按原参数重建）。
 			let restored = false;
 			try {
 				const cur = await readVias();
-				const newIds = hit(cur, tx, ty, 0.35)
-					.filter(v => !hit([v], ox, oy, 0.35).length)
-					.map(v => String(v?.primitiveId ?? v?.id ?? '')).filter(x => !!x);
-				if (newIds.length) await this.api.deleteVias(newIds);
-				const again = await readVias();
-				if (hit(again, ox, oy, 0.35).length) {
+				const atOld = hit(cur, ox, oy, 0.35).length > 0;
+				const atNew = hit(cur, tx, ty, 0.35).length > 0;
+				if (atOld && !atNew) {
 					restored = true;
 				} else {
-					const rid = await this.api.createVia(net, ox, oy, hole, dia);
-					const fin = await readVias();
-					restored = !!rid && hit(fin, ox, oy, 0.35).length > 0;
+					if (atNew && this.api.modifyVia) {
+						try {
+							if (await this.api.modifyVia(oldId, ox, oy)) {
+								const back = await readVias();
+								if (hit(back, ox, oy, 0.35).length && !hit(back, tx, ty, 0.35).length) restored = true;
+							}
+						} catch { /* 下面走删新重建 */ }
+					}
+					if (!restored && atNew) {
+						const cur2 = await readVias();
+						const newIds = hit(cur2, tx, ty, 0.35)
+							.filter(v => !hit([v], ox, oy, 0.35).length)
+							.map(v => String(v?.primitiveId ?? v?.id ?? '')).filter(x => !!x);
+						if (newIds.length) await this.api.deleteVias(newIds);
+					}
+					if (!restored) {
+						const again = await readVias();
+						if (hit(again, ox, oy, 0.35).length && !hit(again, tx, ty, 0.35).length) {
+							restored = true;
+						} else {
+							await this.api.createVia(net, ox, oy, hole, dia);
+							const fin = await readVias();
+							restored = hit(fin, ox, oy, 0.35).length > 0 && !hit(fin, tx, ty, 0.35).length;
+						}
+					}
 				}
 			} catch { restored = false; }
 			return this.failViaMove(net, `移动过孔 (${msg.oldX},${msg.oldY}) → (${tx},${ty}) 失败：${reason}`, restored);

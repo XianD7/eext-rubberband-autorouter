@@ -1,7 +1,7 @@
 /**
  * 离线（Node 测试 / bench / scripts）WASM 内核注册助手
  *
- * 生产环境由 Worker 的 `init-wasm` 消息注册四组内核；离线脚本直接调用
+ * 生产环境由 Worker 的 `init-wasm` 消息注册五组内核；离线脚本直接调用
  * PlanningEngine / gridRoute / runTightenJob 时没有 Worker 握手，需要自己
  * 读 `wasm/rb-solver.wasm` 并注册 —— 求解内核固定 WASM，没有任何 TS 回退。
  *
@@ -14,8 +14,9 @@ import { setPathSolver } from './path-solver';
 import { setTightenWasm } from './wasm-tighten';
 import { setGridWasm } from './wasm-grid';
 import { setNgridWasm } from './wasm-ngrid';
+import { setGeoWasm } from './wasm-geo';
 
-/** 用 WASM 字节注册四组内核（可见图求解 / 拉紧 / 网格 / 协商网格）；失败返回 false */
+/** 用 WASM 字节注册五组内核（可见图求解 / 拉紧 / 网格 / 协商网格 / 几何批处理）；失败返回 false */
 export async function initOfflineWasm(bytes: Uint8Array): Promise<boolean> {
 	const solver = await instantiateWasmSolver(bytes);
 	if (!solver) return false;
@@ -23,6 +24,7 @@ export async function initOfflineWasm(bytes: Uint8Array): Promise<boolean> {
 	setTightenWasm(ex);
 	setGridWasm(ex);
 	setNgridWasm(ex);
+	setGeoWasm(ex);
 	setPathSolver(async (req) => solver.solve(req));
 	return true;
 }

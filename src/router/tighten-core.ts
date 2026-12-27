@@ -504,7 +504,9 @@ function normalizeEllipse(shape: any[]): any[] {
 	if (!Array.isArray(shape) || String(shape[0] ?? '').toUpperCase() !== 'ELLIPSE') return shape;
 	const a = shape[1], b = shape[2];
 	if (!(a > 0) || !(b > 0)) return shape;
-	if (Math.abs(a * 39.3701 - b) <= Math.max(0.5, b * 0.02)) return ['ELLIPSE', b, b];
+	// 混合单位容差覆盖第一维 0.1mm 量化误差（[1.3,50] 实测，见 rubberband-engine.ts）
+	const mm = a * 39.3701;
+	if (Math.abs(mm - b) <= Math.max(2.5, b * 0.02)) return ['ELLIPSE', Math.max(b, mm), Math.max(b, mm)];
 	if (Math.abs(a - b) <= 0.01 && a < 1) return ['ELLIPSE', a * 39.3701, b * 39.3701];
 	return shape;
 }

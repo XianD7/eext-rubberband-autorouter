@@ -19,12 +19,23 @@ const built = path.join(wasmDir, '_build', 'wasm', 'release', 'build', 'src', 's
 const outRepo = path.join(wasmDir, 'rb-solver.wasm');
 const outDist = path.join(root, 'dist', 'rb-solver.wasm');
 
-const probe = spawnSync('moon', ['version'], { shell: true, encoding: 'utf8' });
-if (probe.error || probe.status !== 0) {
-	console.log('[build:wasm] 未找到 moon 工具链，跳过 WASM 求解内核编译（沿用仓库内 wasm/rb-solver.wasm；引擎无 TS 回退）');
+// moon 可能在 PATH，也可能只装在 ~/.moon/bin（官方安装脚本默认位置）
+const home = process.env.USERPROFILE || process.env.HOME || '';
+const moonCandidates = [
+	'moon',
+	path.join(home, '.moon', 'bin', process.platform === 'win32' ? 'moon.exe' : 'moon'),
+];
+let moonCmd = null;
+for (const cmd of moonCandidates) {
+	const p = spawnSync(cmd, ['version'], { shell: cmd === 'moon', encoding: 'utf8' });
+	if (!p.error && p.status === 0) { moonCmd = cmd; break; }
+}
+if (!moonCmd) {
+	console.log('[build:wasm] 未找到 moon 工具链（PATH 与 ~/.moon/bin 均无），跳过 WASM 求解内核编译（沿用仓库内 wasm/rb-solver.wasm；引擎无 TS 回退）');
 	process.exit(0);
 }
-const build = spawnSync('moon', ['build', '--target', 'wasm', '--release'], {
+const quote = (cmd) => (cmd === 'moon' ? cmd : `"${cmd}"`);
+const build = spawnSync(quote(moonCmd), ['build', '--target', 'wasm', '--release'], {
 	cwd: wasmDir,
 	shell: true,
 	encoding: 'utf8',

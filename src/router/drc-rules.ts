@@ -188,17 +188,20 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 			if (def) { viaDiaMil = def.dia; viaHoleMil = def.hole; }
 		}
 
-		// 读取 Hole↔Hole 钻孔边距（Other Spacing/otherClearance.form.hole2Hole，
-		// 单位 mm；JLC 默认 0.29972mm≈11.8mil）。EDA 的 Hole to Hole DRC 按
-		// 「孔壁到孔壁」判定，同网过孔对同样检查（case12 E2E 实测同网双过孔
-		// d=0/11.02mil 违规 3 处）。
-		let holeToHoleMm = 0.3;
+		// 读取 Hole↔Hole 钻孔边距（Other Spacing/otherClearance.form.hole2Hole）。
+		// 2026-12-27 实测：API 按规则自身 unit 返回值（diptrace-example 规则 unit=mil、
+		// hole2Hole=11.8），原实现固定按 mm 乘 39.37 → 464.567mil，等于几乎禁止所有过孔，
+		// diptrace 默认预算从 ~1 分钟退化到 4 分钟且只剩 43/58。必须用 oc.unit 换算；
+		// 缺 unit 时沿用 mm（clock-pcb3 mm 规则口径）。JLC 默认 0.29972mm≈11.8mil。
+		// EDA 的 Hole to Hole DRC 按「孔壁到孔壁」判定，同网过孔对同样检查
+		//（case12 E2E 实测同网双过孔 d=0/11.02mil 违规 3 处）。
+		let holeToHoleMil = ruleValueToMil(0.3, 'mm');
 		{
 			const other = cfg?.Spacing?.['Other Spacing'];
 			const ocKey = other ? (Object.keys(other).find(k => other[k]?.isSetDefault) ?? Object.keys(other)[0]) : undefined;
 			const oc = ocKey ? other[ocKey] : undefined;
 			const v = oc?.form?.hole2Hole;
-			if (typeof v === 'number' && v > 0) holeToHoleMm = v;
+			if (typeof v === 'number' && v > 0) holeToHoleMil = ruleValueToMil(v, oc?.unit ?? 'mm');
 		}
 
 		const rules: DRCRules = {
@@ -212,7 +215,7 @@ export async function fetchDRCRules(onLog?: DRCLog): Promise<DRCRules> {
 			trackToBoardMil: ruleValueToMil(trackToBoardMm, spacingUnit),
 			trackToPadMil: ruleValueToMil(trackToPadMm, spacingUnit),
 			trackToFillMil: ruleValueToMil(trackToFillMm, spacingUnit),
-			holeToHoleMil: ruleValueToMil(holeToHoleMm, 'mm'),
+			holeToHoleMil,
 			viaDiaMil: viaDiaMil ?? undefined,
 			viaHoleMil: viaHoleMil ?? undefined,
 		};

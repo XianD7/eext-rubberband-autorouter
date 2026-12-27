@@ -117,6 +117,46 @@ function primitiveIdOf(created: unknown): string {
 	return typeof fallback === 'string' ? fallback : '';
 }
 
+function viaStateCall(v: any, name: string): unknown {
+	try {
+		const fn = v?.[name];
+		return typeof fn === 'function' ? fn.call(v) : undefined;
+	} catch { return undefined; }
+}
+
+function finiteNum(...vals: unknown[]): number | undefined {
+	for (const val of vals) {
+		if (typeof val === 'number' && Number.isFinite(val)) return val;
+		if (typeof val === 'string' && val.trim() !== '') {
+			const n = Number(val);
+			if (Number.isFinite(n)) return n;
+		}
+	}
+	return undefined;
+}
+
+/**
+ * 画布过孔对象统一口径（2026-12-27）：真机 pcb_PrimitiveVia.getAll() 返回的
+ * IPCB_PrimitiveVia 通过 getState_X()/getState_Y()/getState_Net() 等方法暴露字段，
+ * 测试夹具/部分版本则是普通属性。两套都读，缺失 x/y 的过孔直接跳过。
+ * 另：via 挪孔优先走 pcb_PrimitiveVia.modify(id, { x, y })（官方 API），
+ * 不必删旧建新，避免换 id / 合并 / 格式差异导致回写判定失败。
+ */
+function normalizeViaObj(v: any): {
+	primitiveId: string; net: string; x: number | undefined; y: number | undefined;
+	diameter: number | undefined; holeDiameter: number | undefined;
+} {
+	const netRaw = v?.net ?? viaStateCall(v, 'getState_Net');
+	return {
+		primitiveId: primitiveIdOf(v),
+		net: typeof netRaw === 'string' ? netRaw : String(netRaw ?? ''),
+		x: finiteNum(v?.x, v?.center?.x, v?.centerX, viaStateCall(v, 'getState_X')),
+		y: finiteNum(v?.y, v?.center?.y, v?.centerY, viaStateCall(v, 'getState_Y')),
+		diameter: finiteNum(v?.diameter, v?.viaDiameter, viaStateCall(v, 'getState_Diameter')),
+		holeDiameter: finiteNum(v?.holeDiameter, v?.hole, viaStateCall(v, 'getState_HoleDiameter')),
+	};
+}
+
 /** 让出主线程，保证写入过程中画布可重绘 */
 function breathe(): Promise<void> {
 	return new Promise<void>(resolve => setTimeout(resolve, 0));
@@ -449,14 +489,15 @@ export class TopologicalRouter {
 			}
 			// 全板过孔（含无网络/网络被跳过的）：静态世界不再收过孔，统一经 vias 字段发送
 			const allVias: PlannedVia[] = [];
-			for (const v of viaPrims as any[]) {
-				const x = v.x ?? v.center?.x, y = v.y ?? v.center?.y;
-				if (typeof x !== 'number' || typeof y !== 'number') continue;
-				const net = String(v.net ?? '');
+			for (const raw of viaPrims as any[]) {
+				const v = normalizeViaObj(raw);
+				const { x, y } = v;
+				if (x === undefined || y === undefined) continue;
+				const net = v.net;
 				const via: PlannedVia = {
 					net, x, y,
-					dia: Number(v.diameter ?? v.viaDiameter) || 24,
-					hole: Number(v.holeDiameter) || 12,
+					dia: v.diameter || 24,
+					hole: v.holeDiameter || 12,
 				};
 				allVias.push(via);
 				if (net && padMap.has(net) && (!onlyNets || onlyNets.has(net))) {
@@ -545,7 +586,16 @@ export class TopologicalRouter {
 					return primitiveIdOf(await eda.pcb_PrimitiveVia.create(net, x, y, hole, dia));
 				},
 				deleteVias: (ids) => this.deleteExisting('pcb_PrimitiveVia', ids),
-				listVias: async (net) => ((await eda.pcb_PrimitiveVia.getAll()) ?? []).filter((x: any) => String(x?.net ?? '') === net),
+				listVias: async (net) => ((await eda.pcb_PrimitiveVia.getAll()) ?? [])
+					.map((x: any) => normalizeViaObj(x))
+					.filter(v => v.net === net && v.x !== undefined && v.y !== undefined),
+				// 官方 modify 优先（原地改 x/y，保留 id/网络/尺寸；真机 4.1.99+ 提供）
+				modifyVia: async (id, x, y) => {
+					const api: any = (eda as any)?.pcb_PrimitiveVia;
+					if (typeof api?.modify !== 'function') return false;
+					await api.modify(id, { x, y });
+					return true;
+				},
 			};
 			// 第一次回写失败即中止整个拉紧（见 TightenWriteback）：终止 Worker / 让回退任务退出
 			let session: { halt(): void } | null = null;
@@ -592,6 +642,8 @@ export class TopologicalRouter {
 						if (out.ignored) return;
 						if (out.applied) {
 							reportProgress(`过孔 ${m.net}：(${Number(m.oldX).toFixed(1)},${Number(m.oldY).toFixed(1)}) → (${Number(m.x).toFixed(1)},${Number(m.y).toFixed(1)})`);
+						} else if (out.reason) {
+							this.onLog?.(`过孔移动未采纳（${m.net}）：${out.reason}`, 'warn');
 						}
 						if (!wb.halted) await breathe();
 					});

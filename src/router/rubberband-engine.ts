@@ -215,8 +215,13 @@ function normalizeEllipseUnits(shape: any[]): any[] {
 	if (!Array.isArray(shape) || String(shape[0] ?? '').toUpperCase() !== 'ELLIPSE') return shape;
 	const a = shape[1], b = shape[2];
 	if (!(a > 0) || !(b > 0)) return shape;
-	// 混合单位特征：第一维毫米、第二维 mil，且物理上是圆
-	if (Math.abs(a * 39.3701 - b) <= Math.max(0.5, b * 0.02)) return ['ELLIPSE', b, b];
+	// 混合单位特征：第一维毫米、第二维 mil，且物理上是圆。
+	// 2026-12-27 实测 diptrace 板 156 个 ELLIPSE 焊盘：[1.5,59.1] 差值 0.045 能命中，
+	// 但 [1.3,50]（1.3mm≈51.18mil，第一维被 EDA 量化到 0.1mm，差值 1.18mil）落在
+	// 原 0.5/2% 容差外 → 被当成 1.3×50mil 的细长椭圆：焊盘铜皮只剩一条竖线，
+	// 既把邻近走线误判「撞焊盘」（P10/P11/NET_44 全部布不通），又让穿过焊盘的
+	// 走线漏检（拉紧后残留 DRC）。容差需覆盖 0.05mm 量化误差（≈2mil）取 2.5mil。
+	if (Math.abs(a * 39.3701 - b) <= Math.max(2.5, b * 0.02)) return ['ELLIPSE', Math.max(b, a * 39.3701), Math.max(b, a * 39.3701)];
 	// 两维相等：同单位。亚毫米级视为 mm（0.5mil 焊盘物理不存在）
 	if (Math.abs(a - b) <= 0.01 && a < 1) return ['ELLIPSE', a * 39.3701, b * 39.3701];
 	return shape;

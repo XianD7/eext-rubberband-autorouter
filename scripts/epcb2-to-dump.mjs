@@ -448,7 +448,7 @@ const drcConfig = { Spacing: {}, Physics: {} };
 	if (Object.keys(safe).length) drcConfig.Spacing['Safe Spacing'] = safe;
 	const other = {};
 	for (const r of rules.filter(x => x.type === 'OTHER')) {
-		// 值按规则自己的 unit 返回；生产 fetchDRCRules 固定按 mm 读 hole2Hole（unit 非 mm 时是生产的口径问题，下面自检会提示）
+		// 值按规则自己的 unit 返回；生产 fetchDRCRules 2026-12-27 起按 oc.unit 换算（修复 mil 规则 11.8→464 的 39.37 倍误乘）
 		other[r.name] = { isSetDefault: r.state === 'DEFAULT', unit: r.ctx.unit, form: { hole2Hole: milToUnit(Number(r.ctx.holeClearance), r.ctx.unit ?? 'mm') } };
 	}
 	if (Object.keys(other).length) drcConfig.Spacing['Other Spacing'] = other;
@@ -725,8 +725,8 @@ if (bbox) {
 		if (padV > 0) at('trackToPadMil', padV);
 	}
 	if (typeof otherR?.ctx.holeClearance === 'number' && otherR.ctx.holeClearance > 0) {
-		if (String(otherR.ctx.unit ?? 'mm').toLowerCase() === 'mm') exp.push(['holeToHoleMil', otherR.ctx.holeClearance]);
-		else warn(`OTHER 规则单位为 ${otherR.ctx.unit}（非 mm）：生产 fetchDRCRules 固定按 mm 读 hole2Hole，dump 的 holeToHoleMil 与文件值不同属生产口径，已跳过该项核对`);
+		// 文件里 OTHER 规则数值恒为 mil（无论 ruleContext.unit 是什么），生产换算后应回到该值
+		exp.push(['holeToHoleMil', otherR.ctx.holeClearance]);
 	}
 	const bad = exp.filter(([k, v]) => !(Math.abs(input.drc[k] - v) <= 1e-3));
 	if (exp.length === 0) warn('文件里没有可核对的默认 RULE（SAFE/TRACK/OTHER），DRC 全部走生产回退默认值，DRC 往返自检无内容可比');
