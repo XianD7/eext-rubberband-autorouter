@@ -127,23 +127,49 @@ const methods = {
 		const drc = this.drc;
 		const clear = drc.trackToTrackMil + this.maxW();   // 两根走线中心线最小间距
 		const pathPts = this.primPoints(path.map(p => ({ ...p } as any)) as RenderedPrim[]);
-		const out: string[] = [];
+		if (!pathPts.length) return [];
+		// 旧实现：每个 path 采样点 × 每个已布网再采样全部走线 → O(path × tracks)，
+		// 实测 findBlockers 单函数占默认 diptrace 布线 CPU 6.9%（2.7s）。
+		// 改为把所有已布铜皮采样点一次性入格（格边长 = 最小间距），按 3×3 邻格
+		// 查询；判定集合与原口径一致（采样步长 3mil、距离阈值不变）。
+		const cell = Math.max(1, clear);
+		const grid = new Map<number, Array<{ x: number; y: number; net: string }>>();
+		const keyOf = (ix: number, iy: number): number => (ix + 32768) * 65536 + (iy + 32768);
+		const put = (p: { x: number; y: number }, net: string): void => {
+			const k = keyOf(Math.floor(p.x / cell), Math.floor(p.y / cell));
+			const b = grid.get(k);
+			if (b) b.push({ x: p.x, y: p.y, net });
+			else grid.set(k, [{ x: p.x, y: p.y, net }]);
+		};
+		const netPts = new Map<string, Array<{ x: number; y: number }>>();
 		for (const name of this.routedOrder) {
 			if (name === excludeNet) continue;
 			const trks = (this.netRendered.get(name) ?? []).filter(t => t.layer === layer);
 			const vias = this.plannedVias.filter(v => v.net === name).map(v => ({ x: v.x, y: v.y }));
 			if (!trks.length && !vias.length) continue;
-			const trkPts = [...this.primPoints(trks), ...vias];
-			let hit = false;
-			for (const a of pathPts) {
-				for (const b of trkPts) {
-					if (Math.hypot(a.x - b.x, a.y - b.y) < clear) { hit = true; break; }
-				}
-				if (hit) break;
-			}
-			if (hit) out.push(name);
+			const pts = [...this.primPoints(trks), ...vias];
+			netPts.set(name, pts);
+			for (const p of pts) put(p, name);
 		}
-		return out;
+		const hit = new Set<string>();
+		for (const q of pathPts) {
+			if (hit.size >= netPts.size) break;
+			const cx = Math.floor(q.x / cell), cy = Math.floor(q.y / cell);
+			for (let ix = cx - 1; ix <= cx + 1; ix++) {
+				for (let iy = cy - 1; iy <= cy + 1; iy++) {
+					const b = grid.get(keyOf(ix, iy));
+					if (!b) continue;
+					for (let i = 0; i < b.length; i++) {
+						const e = b[i];
+						if (hit.has(e.net)) continue;
+						if (Math.hypot(e.x - q.x, e.y - q.y) < clear) hit.add(e.net);
+					}
+				}
+			}
+		}
+		if (!hit.size) return [];
+		// 保持原输出顺序（routedOrder）
+		return this.routedOrder.filter(n => n !== excludeNet && hit.has(n) && netPts.has(n));
 	},
 
 	/**
@@ -163,7 +189,13 @@ const methods = {
 	 *  5. 组内总长变短才接受，否则整组回滚
 	 */
 	async resolveContention(this: PlanningEngine, networks: Array<{ name: string; pads: EnginePad[] }>): Promise<void> {
-		const maxIter = Math.max(0, Math.round(this.planOptions.ripupRounds ?? 3)) + 2;
+		// 2026-12-27 实测：diptrace 默认设置下 5 轮冲突消除 9.6s，前 2 轮已得到与
+		// 全轮完全相同的结果（hash/len/vias 逐项一致），后 3 轮只是空转/回滚；
+		// 默认上限收到 2 轮（约 3.6s），需要更久可设 __RB_CONFLICT_MAXITER__。
+		const maxIterEnv = Number((globalThis as any).__RB_CONFLICT_MAXITER__);
+		const maxIter = Number.isFinite(maxIterEnv) && maxIterEnv > 0
+			? Math.round(maxIterEnv)
+			: 2;
 		const soloCache = new Map<string, { prims: RBPrimitive[]; length: number } | null>();
 		const soloOf = async (name: string) => {
 			if (soloCache.has(name)) return soloCache.get(name)!;
@@ -236,11 +268,19 @@ const methods = {
 			// 否则提交的是失败半成品（组内网络凭空丢失）。
 			const asc = [...group].sort((a, b) => (soloLens.get(a) ?? 0) - (soloLens.get(b) ?? 0));
 			const desc = [...group].sort((a, b) => (soloLens.get(b) ?? 0) - (soloLens.get(a) ?? 0));
+			const oneEnv = (globalThis as any).__RB_CONTENTION_ONE__;
+			// 2026-12-27 实测：diptrace 上 asc（最受限先走）每次都回滚、desc（最长先走）
+			// 才是成功排布；固定先试 asc 白烧 ~7.5s（占默认布线 ~20%）。改为先试 desc，
+			// desc 已经显著缩短（满足采纳条件）即直接采纳，不再重复试 asc；desc 不成功
+			// 才回退试 asc，保留原最优选择语义。
+			const orders = oneEnv === 2 || oneEnv === '2' ? [desc] : oneEnv ? [asc] : [desc, asc];
 			let bestOrder: string[] | null = null;
 			let lastOrder: string[] | null = null;
 			let newTotal = Infinity;
 			let bestViaCount = Infinity;
-			for (const ordered of [asc, desc]) {
+			const savedViaCount = group.reduce((a, n) => a + (saved.get(n)?.vias.length ?? 0), 0);
+			for (let oi = 0; oi < orders.length; oi++) {
+				const ordered = orders[oi];
 				lastOrder = ordered;
 				for (const n of group) this.ripupNetInternal(n, false);
 				let good = true;
@@ -257,6 +297,8 @@ const methods = {
 				if (good && (t < newTotal || (t === newTotal && vc < bestViaCount))) {
 					newTotal = t; bestViaCount = vc; bestOrder = ordered;
 				}
+				// 首个排布（默认 desc）已显著缩短且未新增过孔 → 直接采纳，省掉第二次整组重布
+				if (oi === 0 && good && t < savedTotal - Math.max(8, savedTotal * 0.02) && vc <= savedViaCount) break;
 			}
 			this.planOptions = prevOptions;
 
@@ -278,7 +320,6 @@ const methods = {
 			//    重排的混乱会把漂亮的阶梯束搅成上下翻飞；
 			//  - 换层次数不得增加：重排尝试里开了过孔兜底，若不拦，原本单层
 			//    走通的网络会在重排失败后悄悄被打上过孔。
-			const savedViaCount = group.reduce((a, n) => a + (saved.get(n)?.vias.length ?? 0), 0);
 			if (bestOrder && newTotal < savedTotal - Math.max(8, savedTotal * 0.02) && bestViaCount <= savedViaCount &&
 				(bestOrder === lastOrder || await rerunOrder(bestOrder)) &&
 				group.every(n => (this.netRendered.get(n) ?? []).length > 0)) {

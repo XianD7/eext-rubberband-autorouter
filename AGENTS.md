@@ -101,16 +101,19 @@ npx tsc --noEmit -p tsconfig.json   # 类型检查
 
 ## 测试
 
-- `test/` 下 **12 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
+- `test/` 下 **13 个** `*-test.ts`，`npm test` 按文件名排序串行执行。
   WASM 相关：`wasm-abi-test.ts`（blob 编解码）、`wasm-solver-test.ts`（假模块注入）、
   `routing-solver-hook-test.ts`（注入点 + 失败判无解，无回退）、`routing-grid-test.ts`
   （网格 WASM 回归）、`routing-twinpad-test.ts` / `routing-regress-test.ts`（整机/合成板回归）、
-  `tighten-core-test.ts`（拉紧世界/校验/拉紧链，WASM）。离线测试经
+  `tighten-core-test.ts`（拉紧世界/校验/拉紧链，WASM）、`diptrace-perf-test.ts`
+  （diptrace-example 默认设置布线硬指标：≤ 35s 且 58/58 布通，夹具
+  `test/fixtures/diptrace-default-input.json.gz`）。离线测试经
   `initOfflineWasm()` 加载 `wasm/rb-solver.wasm`；原四个 TS↔WASM 对拍测试已随 TS 回退实现删除。
 - `test/tighten-eda-fake.ts`、`test/tighten-fixtures.ts` 是辅助模块，不是测试。
 - 命名对应关系：`routing-vis-test.ts` → 可视图，`routing-grid-test.ts` → 网格，
   `routing-negotiated-test.ts` → 协商网格引擎提交路径，`routing-index-test.ts` → 空间索引，
-  `tighten-core-test.ts` / `tighten-writeback-test.ts` → 拉紧内核与回写。
+  `tighten-core-test.ts` / `tighten-writeback-test.ts` → 拉紧内核与回写，
+  `diptrace-perf-test.ts` → 真实板默认布线性能硬指标。
 - 新增测试放 `test/`，命名 `<主题>-test.ts`，用 `process.exit(1)` 表示失败。
 
 ## 离线工具链（不启动 EDA 就能跑）

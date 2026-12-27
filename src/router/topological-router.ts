@@ -644,7 +644,7 @@ export class TopologicalRouter {
 					// 之前逐网直接删/建（每段多次 await RPC），主线程在 await 间让出，
 					// 画布会一批批逐段重绘，观感上仍像「一条条拉紧」。
 					const out = await this.withCommandGroup(
-						`RRouter 拉紧 ${items.length} 段`,
+						`RRouter 拉紧 ${items.length} 条线段`,
 						() => wb.applyBatch(items),
 					);
 					if (out.ignored) return;
@@ -652,7 +652,7 @@ export class TopologicalRouter {
 					const rbTail = out.rolledBack ? '，回写失败' : '';
 					if (items.length > 1) {
 						if (wb.done > beforeDone || applied > 0 || out.rolledBack) {
-							reportProgress(`同时拉紧 ${items.length} 段（采纳 ${applied}）${wb.done}/${total}${rbTail}`);
+							reportProgress(`同时拉紧 ${items.length} 条线段（采纳 ${applied}）${wb.done}/${total}${rbTail}`);
 						}
 					} else {
 						const m = items[0];

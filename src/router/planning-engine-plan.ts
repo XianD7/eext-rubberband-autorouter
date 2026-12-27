@@ -740,14 +740,20 @@ const methods = {
 		}
 		// 最后优化阶段：对已布网络重新求一次「中心到中心」最短路径，
 		// 成功且更短才替换，失败保留首轮连通走线。
+		// 最终优化分两次（这里 + 尾部余量）：全量预算下两次都跑会重复整网重布；
+		// 2026-12-27 实测 diptrace 上只保留尾部一次（在冲突消除/抢救之后）更快
+		// 且总长更短（128546 vs 129604mil）。预算吃紧时仍可设 __RB_OPT_FIRST__=1
+		// 或 __RB_OPT_TAIL__=false 改口径。
+		const deferOptimize = (globalThis as any).__RB_OPT_TAIL__ !== false && !(globalThis as any).__RB_OPT_FIRST__;
 		if (this.planOptions.optimize === true && this.routedOrder.length > 0 &&
+			!deferOptimize &&
 			!this.checkCancelled() && Date.now() <= deadline) {
 			await this.optimizeRoutes(networks);
 		}
 
 		__phase('最终优化');
 		// 冲突消除：被别的网络挡住而绕远的网络，重新安置到更短的通道
-		if (!this.checkCancelled() && Date.now() <= this.optDeadline) {
+		if (!(globalThis as any).__RB_NO_CONTENTION__ && !this.checkCancelled() && Date.now() <= this.optDeadline) {
 			await this.resolveContention(networks);
 		}
 

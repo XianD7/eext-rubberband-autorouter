@@ -195,7 +195,7 @@
 					els.msg.title = String(data.message || '');
 					els.msg.textContent = data.issues
 						? String(data.message || '拉紧已停止')
-						: '已停止：已处理 ' + (data.done || els.done.textContent) + '/' + (data.total || els.total.textContent) + ' 段';
+						: '已停止：已处理 ' + (data.done || els.done.textContent) + '/' + (data.total || els.total.textContent) + ' 线段';
 					els.closeBtn.textContent = '关闭';
 					els.closeBtn.classList.remove('primary');
 					els.closeBtn.onclick = function () { send({ type: 'close' }); };
@@ -216,7 +216,7 @@
 				els.pulse.classList.add('done');
 				setPercent(100);
 				els.stage.textContent = '完成';
-				els.msg.textContent = '完成：' + (data.changed || 0) + '/' + (data.total || 0) + ' 段，省 ' + Math.round(data.savedMil || 0) + ' mil';
+				els.msg.textContent = '完成：' + (data.changed || 0) + '/' + (data.total || 0) + ' 线段，省 ' + Math.round(data.savedMil || 0) + ' mil';
 				els.msg.title = els.msg.textContent;
 				els.closeBtn.textContent = '关闭';
 				els.closeBtn.classList.remove('primary');
