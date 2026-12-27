@@ -158,6 +158,96 @@ function normalizeViaObj(v: any): {
 }
 
 /**
+ * 画布图元字段统一读取（浏览器/客户端兼容）：pcb_Primitive*.getAll() 在
+ * 浏览器版（同进程 IPCB 对象）只暴露 getState_*() 方法，桌面版/桩对象则
+ * 直接带普通属性。旧代码大量直接读 `l.net`/`p.primitiveId` 等，浏览器下
+ * 读到 undefined → purge/reconcile 找不到旧图元（删不掉）且 count 恒 0，
+ * 于是反复重写全部网络、新旧铜叠画（DRC 重叠）且非常慢。
+ */
+function stateField(o: any, prop: string, stateName?: string): any {
+	if (!o) return undefined;
+	const v = o[prop];
+	if (v !== undefined && v !== null) return v;
+	return viaStateCall(o, 'getState_' + (stateName ?? (prop.charAt(0).toUpperCase() + prop.slice(1))));
+}
+
+function canvasObjNet(o: any): string {
+	const v = stateField(o, 'net', 'Net');
+	return typeof v === 'string' ? v : String(v ?? '');
+}
+
+function normalizeLineObj(l: any): any {
+	return {
+		...l,
+		primitiveId: primitiveIdOf(l),
+		net: canvasObjNet(l),
+		layer: Number(stateField(l, 'layer', 'Layer') ?? stateField(l, 'layerId', 'Layer') ?? 1),
+		layerId: Number(stateField(l, 'layer', 'Layer') ?? stateField(l, 'layerId', 'Layer') ?? 1),
+		startX: finiteNum(l?.startX, viaStateCall(l, 'getState_StartX'), l?.x, viaStateCall(l, 'getState_X')),
+		startY: finiteNum(l?.startY, viaStateCall(l, 'getState_StartY'), l?.y, viaStateCall(l, 'getState_Y')),
+		endX: finiteNum(l?.endX, viaStateCall(l, 'getState_EndX')),
+		endY: finiteNum(l?.endY, viaStateCall(l, 'getState_EndY')),
+		lineWidth: finiteNum(l?.lineWidth, viaStateCall(l, 'getState_LineWidth')),
+	};
+}
+
+function normalizeArcObj(a: any): any {
+	return {
+		...a,
+		primitiveId: primitiveIdOf(a),
+		net: canvasObjNet(a),
+		layer: Number(stateField(a, 'layer', 'Layer') ?? stateField(a, 'layerId', 'Layer') ?? 1),
+		layerId: Number(stateField(a, 'layer', 'Layer') ?? stateField(a, 'layerId', 'Layer') ?? 1),
+		startX: finiteNum(a?.startX, viaStateCall(a, 'getState_StartX')),
+		startY: finiteNum(a?.startY, viaStateCall(a, 'getState_StartY')),
+		endX: finiteNum(a?.endX, viaStateCall(a, 'getState_EndX')),
+		endY: finiteNum(a?.endY, viaStateCall(a, 'getState_EndY')),
+		arcAngle: finiteNum(a?.arcAngle, viaStateCall(a, 'getState_ArcAngle'), a?.sweep),
+		sweep: finiteNum(a?.arcAngle, viaStateCall(a, 'getState_ArcAngle'), a?.sweep),
+		lineWidth: finiteNum(a?.lineWidth, viaStateCall(a, 'getState_LineWidth')),
+	};
+}
+
+/** IPCB_Polygon 对象 → 原始源数组（getSource()）；普通数组/对象原样返回 */
+function polygonSource(v: any): any {
+	let cur = v;
+	for (let k = 0; k < 2 && cur && typeof cur === 'object' && !Array.isArray(cur); k++) {
+		const fn = cur.getSource;
+		if (typeof fn !== 'function') break;
+		try { cur = fn.call(cur); } catch { break; }
+	}
+	return cur;
+}
+
+function normalizePolylineObj(pl: any): any {
+	const layer = Number(stateField(pl, 'layer', 'Layer') ?? stateField(pl, 'layerId', 'Layer') ?? 1);
+	const rawPoly = stateField(pl, 'polygon', 'Polygon');
+	return {
+		...pl,
+		primitiveId: primitiveIdOf(pl),
+		net: canvasObjNet(pl),
+		layer, layerId: layer,
+		lineWidth: finiteNum(pl?.lineWidth, viaStateCall(pl, 'getState_LineWidth')),
+		polygon: polygonSource(rawPoly?.polygon ?? rawPoly),
+	};
+}
+
+function normalizeFillObj(f: any): any {
+	const layer = Number(stateField(f, 'layer', 'Layer') ?? stateField(f, 'layerId', 'Layer') ?? 1);
+	const rawPoly = stateField(f, 'complexPolygon', 'ComplexPolygon');
+	const rawPoly2 = stateField(f, 'polygon', 'Polygon');
+	return {
+		...f,
+		primitiveId: primitiveIdOf(f),
+		net: canvasObjNet(f),
+		layer, layerId: layer,
+		lineWidth: finiteNum(f?.lineWidth, viaStateCall(f, 'getState_LineWidth')),
+		complexPolygon: polygonSource(rawPoly?.complexPolygon ?? rawPoly),
+		polygon: polygonSource(rawPoly2?.polygon ?? rawPoly2),
+	};
+}
+
+/**
  * 让出主线程，保证写入过程中画布可重绘。
  * 用 MessageChannel 而非 setTimeout(0)：浏览器/扩展沙箱的后台标签页会把
  * 定时器节流到 ~1s（扩展环境实测约 15ms 起），写入/拉紧循环的每次让出
@@ -216,6 +306,12 @@ export class TopologicalRouter {
 	private totalPads = 0;
 	/** 最近一次 EDA DRC 检查的违规总数（null = 尚未检查/检查失败） */
 	private drcViolations: number | null = null;
+	/**
+	 * 写入异常标记：create 静默失败或按 ID 删除失败时置 true，收尾才跑一次
+	 * 画布核对（reconcileCanvas）兜底。正常路径跳过核对 —— getAll 全量读 + 逐网
+	 * 计数在真机约 4.6s、浏览器版更慢，且正常写入不需要它（2026-12-27 用户确认）。
+	 */
+	private needsCanvasAudit = false;
 
 	/**
 	 * 主线程写入调度器（差量合并 + 限速）：引擎在 worker 里只管输出，
@@ -390,13 +486,17 @@ export class TopologicalRouter {
 			const padPrims = await eda.pcb_PrimitivePad.getAll();
 			for (const sp of padPrims) {
 				const p = sp as any;
-				if (Array.isArray(p.pad)) {
-					const key = `${(p.x ?? 0).toFixed(2)},${(p.y ?? 0).toFixed(2)}`;
+				const padArr = stateField(p, 'pad', 'Pad');
+				if (Array.isArray(padArr)) {
+					const px = finiteNum(p.x, viaStateCall(p, 'getState_X')) ?? 0;
+					const py = finiteNum(p.y, viaStateCall(p, 'getState_Y')) ?? 0;
+					const holeArr = stateField(p, 'hole', 'Hole');
+					const key = `${px.toFixed(2)},${py.toFixed(2)}`;
 					this.padShapeCache.set(key, {
-						pad: p.pad,
-						hole: Array.isArray(p.hole) ? p.hole : null,
-						rotation: p.rotation ?? 0,
-						holeRotation: p.holeRotation ?? 0,
+						pad: padArr,
+						hole: Array.isArray(holeArr) ? holeArr : null,
+						rotation: finiteNum(p.rotation, viaStateCall(p, 'getState_Rotation')) ?? 0,
+						holeRotation: finiteNum(p.holeRotation, viaStateCall(p, 'getState_HoleRotation')) ?? 0,
 					});
 				}
 			}
@@ -475,8 +575,8 @@ export class TopologicalRouter {
 			this.ioTiming.padMs += Date.now() - _tp0;
 			if (!padMap.size) throw new Error('当前 PCB 没有网络');
 
-			const lines = (await eda.pcb_PrimitiveLine.getAll()) ?? [];
-			const arcs = (await eda.pcb_PrimitiveArc.getAll()) ?? [];
+			const lines = ((await eda.pcb_PrimitiveLine.getAll()) ?? []).map(normalizeLineObj);
+			const arcs = ((await eda.pcb_PrimitiveArc.getAll()) ?? []).map(normalizeArcObj);
 			const viaPrims = (await eda.pcb_PrimitiveVia.getAll()) ?? [];
 			// 只有铜层（1/2）上带网络的线/弧才是「走线」；其余层不拉紧
 			const isCu = (ly: number): boolean => ly === 1 || ly === 2;
@@ -618,8 +718,8 @@ export class TopologicalRouter {
 				deleteArcs: (ids) => this.deleteExisting('pcb_PrimitiveArc', ids),
 				// getAll(net) 按网过滤：真机 4.1.99 上观察到的行为（e2e 按网读、得到的就是该网图元，≈14ms），非文档保证；
 				// readNetCopper 会再按 net 字段过滤一遍兜底（客户端若忽略参数返回全板，结果仍正确，只是更慢）
-				listLines: async (net) => ((await eda.pcb_PrimitiveLine.getAll(net)) ?? []).filter((x: any) => String(x?.net ?? '') === net),
-				listArcs: async (net) => ((await eda.pcb_PrimitiveArc.getAll(net)) ?? []).filter((x: any) => String(x?.net ?? '') === net),
+				listLines: async (net) => ((await eda.pcb_PrimitiveLine.getAll(net)) ?? []).map(normalizeLineObj).filter((x: any) => x.net === net),
+				listArcs: async (net) => ((await eda.pcb_PrimitiveArc.getAll(net)) ?? []).map(normalizeArcObj).filter((x: any) => x.net === net),
 				// 过孔（阶段 1.5 挪孔）：create(net,x,y,hole,dia)；getAll 不带参数现读后按 net 过滤（不确定 via 的 getAll 是否支持按网过滤）
 				createVia: async (net, x, y, hole, dia) => {
 					faultCheck();
@@ -836,7 +936,7 @@ export class TopologicalRouter {
 	private async collectPolylineTracks(drc: DRCRules, represented: RepresentedSet, onlyNets?: Set<string>): Promise<TightenTrack[]> {
 		const out: TightenTrack[] = [];
 		try {
-			const polylines = (await eda.pcb_PrimitivePolyline.getAll()) ?? [];
+			const polylines = ((await eda.pcb_PrimitivePolyline.getAll()) ?? []).map(normalizePolylineObj);
 			for (const pl of polylines as any[]) {
 				const layer: number = pl.layerId ?? pl.layer ?? 1;
 				const net: string = pl.net ?? '';
@@ -985,21 +1085,25 @@ export class TopologicalRouter {
 			let nettedPatched = 0;
 			for (const sp of padPrims) {
 				const p = sp as any;
-				const net: string = p.net ?? p.netName ?? '';
-				const x: number = p.x ?? p.center?.x ?? 0;
-				const y: number = p.y ?? p.center?.y ?? 0;
+				const padArr = stateField(p, 'pad', 'Pad');
+				const holeArr = stateField(p, 'hole', 'Hole');
+				const layerRaw = stateField(p, 'layer', 'Layer') ?? stateField(p, 'layerId', 'Layer') ?? 1;
+				const netRaw = stateField(p, 'net', 'Net');
+				const net: string = netRaw ?? p.netName ?? '';
+				const x: number = finiteNum(p.x, viaStateCall(p, 'getState_X'), p.center?.x) ?? 0;
+				const y: number = finiteNum(p.y, viaStateCall(p, 'getState_Y'), p.center?.y) ?? 0;
 				if (!x && !y) continue;
 				const key = `${x.toFixed(2)},${y.toFixed(2)}`;
 				if (!net) {
 					if (seenNetless.has(key)) continue;
 					seenNetless.add(key);
-					const padShape = Array.isArray(p.pad) ? p.pad : [];
+					const padShape = Array.isArray(padArr) ? padArr : [];
 					let wMil = padShape.length >= 3 ? (padShape[1] ?? 0) : 0;
 					let hMil = padShape.length >= 3 ? (padShape[2] ?? 0) : 0;
-					const hole = p.hole;
+					const hole = holeArr;
 					const holeMil = Array.isArray(hole) && hole.length >= 2 ? (hole[1] ?? 0) : 0;
 					if (wMil === 0 && hMil === 0) { wMil = 32; hMil = 34; }
-					const rawLayer: number = p.layerId ?? p.layer ?? 1;
+					const rawLayer: number = Number(layerRaw) || 1;
 					// TH 判定只认 layer 12：层 1/2 SMD 带封装库干扰小孔（如 LQFP 的
 					// hole=8.5mil 假孔）不是通孔，误判会把它挤出 SMD 出线候选名单
 					let padType: 'th' | 'smd' | 'via' = 'smd';
@@ -1012,7 +1116,7 @@ export class TopologicalRouter {
 						layer, padType, holeDiameter: holeMil,
 						radius: Math.max(wMil / 2, hMil / 2, holeMil / 2),
 						bodyRadius: Math.max(Math.min(wMil, hMil) / 2, holeMil / 2),
-						rotation: p.rotation ?? 0,
+						rotation: finiteNum(p.rotation, viaStateCall(p, 'getState_Rotation')) ?? 0,
 						index: allPads.length,
 					});
 					netlessAdded++;
@@ -1024,13 +1128,13 @@ export class TopologicalRouter {
 				// 齐全），真凶在布线后的几何改写，由终审兜底。
 				if (seenNetted.has(key) || net) continue;
 				seenNetted.add(key);
-				const padShape2 = Array.isArray(p.pad) ? p.pad : [];
+				const padShape2 = Array.isArray(padArr) ? padArr : [];
 				let w2 = padShape2.length >= 3 ? (padShape2[1] ?? 0) : 0;
 				let h2 = padShape2.length >= 3 ? (padShape2[2] ?? 0) : 0;
-				const hole2 = p.hole;
+				const hole2 = holeArr;
 				const holeMil2 = Array.isArray(hole2) && hole2.length >= 2 ? (hole2[1] ?? 0) : 0;
 				if (w2 === 0 && h2 === 0) { w2 = 32; h2 = 34; }
-				const rawLayer2: number = p.layerId ?? p.layer ?? 1;
+				const rawLayer2: number = Number(layerRaw) || 1;
 				let padType2: 'th' | 'smd' | 'via' = 'smd';
 				if (holeMil2 > 0 || rawLayer2 === 12) padType2 = 'th';
 				else if (p.isVia || p.type === 'via') padType2 = 'via';
@@ -1167,7 +1271,7 @@ export class TopologicalRouter {
 		const copperMargin = tighten ? 0.5 : 2;
 
 		// 折线（含无网络走线与板框）：拐点圆可绕行 + 沿线阻挡圆
-		const polylines = await eda.pcb_PrimitivePolyline.getAll();
+		const polylines = ((await eda.pcb_PrimitivePolyline.getAll()) ?? []).map(normalizePolylineObj);
 		for (const pl of polylines) {
 			const p = pl as any;
 			const layer: number = p.layerId ?? p.layer ?? 1;
@@ -1193,7 +1297,7 @@ export class TopologicalRouter {
 		}
 
 		// 线条
-		const lines = await eda.pcb_PrimitiveLine.getAll();
+		const lines = ((await eda.pcb_PrimitiveLine.getAll()) ?? []).map(normalizeLineObj);
 		for (const line of lines) {
 			const l = line as any;
 			const net: string = l.net ?? '';
@@ -1221,7 +1325,7 @@ export class TopologicalRouter {
 		}
 
 		// 圆弧（板框圆角 + 圆弧走线）：采样成折线障碍
-		const arcs = await eda.pcb_PrimitiveArc.getAll();
+		const arcs = ((await eda.pcb_PrimitiveArc.getAll()) ?? []).map(normalizeArcObj);
 		for (const arc of arcs) {
 			const o = arc as any;
 			const net: string = o.net ?? '';
@@ -1256,7 +1360,7 @@ export class TopologicalRouter {
 		}
 
 		// 填充（铜皮矩形/多边形，无网络视为禁布）
-		const fills = await eda.pcb_PrimitiveFill.getAll();
+		const fills = ((await eda.pcb_PrimitiveFill.getAll()) ?? []).map(normalizeFillObj);
 		for (const fill of fills) {
 			const f = fill as any;
 			const layer: number = f.layerId ?? f.layer ?? 1;
@@ -1279,11 +1383,11 @@ export class TopologicalRouter {
 		const viaPrims = represented ? [] : await eda.pcb_PrimitiveVia.getAll();
 		const viaClear = Math.max(drc.trackToTrackMil, drc.trackToPadMil);
 		for (const v of viaPrims ?? []) {
-			const vp = v as any;
-			const vx = vp.x ?? vp.center?.x;
-			const vy = vp.y ?? vp.center?.y;
+			const vp = normalizeViaObj(v);
+			const vx = vp.x;
+			const vy = vp.y;
 			if (typeof vx !== 'number' || typeof vy !== 'number') continue;
-			const dia = Number(vp.diameter) || 24;
+			const dia = vp.diameter || 24;
 			obstacles.push({
 				id: `via${obstacles.length}`,
 				kind: 'circle',
@@ -1320,6 +1424,7 @@ export class TopologicalRouter {
 		setPathSolver(null);
 		this.startedAt = Date.now();
 		this.ioTiming = { drcMs: 0, padMs: 0, clearMs: 0, staticMs: 0, planMs: 0, flushMs: 0, writeMs: 0, createMs: 0, deleteMs: 0, purgeMs: 0, finalizeMs: 0, reconcileMs: 0, writes: 0, prims: 0, finalRewrites: 0, finalSkips: 0 };
+		this.needsCanvasAudit = false;
 		this.currentOptions = options;
 		// 注意：不要在这里清 this.worker —— 常驻 Worker 跨重跑复用（见 acquireWorker）；
 		// 误清会让每次重跑都新建 Worker 并重新握手 wasm。
@@ -1581,8 +1686,8 @@ export class TopologicalRouter {
 								eda.pcb_PrimitiveVia.getAll(),
 							]);
 							const rn = this.routedNames;
-							jhPrimCount = [...(ls ?? []), ...(as ?? [])].filter((o: any) => rn.has(String(o?.net ?? ''))).length;
-							jhViaCount = (vs ?? []).filter((o: any) => rn.has(String(o?.net ?? ''))).length;
+							jhPrimCount = [...(ls ?? []), ...(as ?? [])].filter((o: any) => rn.has(canvasObjNet(o))).length;
+							jhViaCount = (vs ?? []).map(normalizeViaObj).filter((v) => rn.has(v.net)).length;
 						} catch { /* ignore */ }
 					}
 				}
@@ -1811,9 +1916,15 @@ export class TopologicalRouter {
 			// EDA DRC 照样报 Track to Via）。这里按终态扫描一次，删掉多余的，
 			// 数量不符的整网重写。预览关闭同样核对（见上方收尾对账注释）。
 			if (!this.shouldCancel) {
-				const _recT = Date.now();
-				await this.reconcileCanvas(result);
-				this.ioTiming.reconcileMs += Date.now() - _recT;
+				// 画布核对默认跳过：正常写入路径已在 writeNet/createNetPrimitives 侧
+				// 记录实际创建的图元 ID 并做签名对账，无需再全量 getAll 重扫；只有
+				// 检测到写入异常（create 静默失败 / 按 ID 删除失败）才跑核对兜底。
+				// 需要强制核对时设 __RB_RECONCILE__=1。
+				if (this.needsCanvasAudit || (globalThis as any).__RB_RECONCILE__) {
+					const _recT = Date.now();
+					await this.reconcileCanvas(result);
+					this.ioTiming.reconcileMs += Date.now() - _recT;
+				}
 				const io = this.ioTiming;
 				const s2 = (ms: number) => (ms / 1000).toFixed(1) + 's';
 				this.onLog?.(
@@ -2142,15 +2253,17 @@ export class TopologicalRouter {
 				const arr = Array.isArray(found) ? found : (found ? [found] : []);
 				const have = new Set<string>();
 				for (const o of arr) {
-					const id = o?.primitiveId ?? (typeof o?.getState_PrimitiveId === 'function' ? o.getState_PrimitiveId() : undefined);
-					if (typeof id === 'string' && id) have.add(id);
+					const id = primitiveIdOf(o);
+					if (id) have.add(id);
 				}
 				exist = ids.filter((id) => have.has(id));
 			}
 		} catch { /* get 不可用/失败：按原 id 集合删，失败由下面 catch 吞掉 */ }
 		if (!exist.length) return 0;
 		try {
-			await api.delete(exist);
+			const res = await api.delete(exist);
+			// 浏览器/部分版本 delete 失败返回 false 而不是抛错（文档 returns boolean）
+			if (res === false) return null;
 			return exist.length;
 		} catch (err) {
 			console.warn(`[RRouter] 删除 ${cls} 失败:`, err);
@@ -2188,6 +2301,7 @@ export class TopologicalRouter {
 		}
 		if ((globalThis as any).__RB_PROFILE_WRITE__) console.log(`[RRouter] [prof-del] ${name} ms=${Date.now() - _dT} rec=${rec ? rec.lines.length + '/' + rec.arcs.length + '/' + rec.vias.length : 'none'} scan=${needScan}`);
 		if (!needScan) { this.touchedNets.delete(name); this.ioTiming.deleteMs += Date.now() - _dT; return; }
+		if (rec) this.needsCanvasAudit = true;   // 按 ID 删除失败 → 收尾核对兜底
 		if (!rec && !this.touchedNets.has(name)) { this.ioTiming.deleteMs += Date.now() - _dT; return; }
 
 		const leftover = await this.purgeNetFromDocument(name);
@@ -2234,7 +2348,7 @@ export class TopologicalRouter {
 			try {
 				const items = await (eda as any)[cls].getAll();
 				for (const it of items ?? []) {
-					if (netNames.has(String((it as any)?.net ?? ''))) return true;
+					if (netNames.has(canvasObjNet(it))) return true;
 				}
 			} catch { /* 某类读取失败不阻断 */ }
 		}
@@ -2253,10 +2367,10 @@ export class TopologicalRouter {
 				const list = await getAll();
 				const ids: string[] = [];
 				for (const it of list ?? []) {
-					const n = (it as any)?.net;
+					const n = canvasObjNet(it);
 					if (!n || !netNames.has(n)) continue;
-					const id = (it as any)?.primitiveId;
-					if (typeof id === 'string' && id) { ids.push(id); hits.add(n); }
+					const id = primitiveIdOf(it);
+					if (id) { ids.push(id); hits.add(n); }
 				}
 				if (ids.length) {
 					await del(ids);
@@ -2299,16 +2413,16 @@ export class TopologicalRouter {
 				const seen = new Map<string, number>();
 				const del: string[] = [];
 				for (const v of (await eda.pcb_PrimitiveVia.getAll()) ?? []) {
-					const anyV = v as any;
-					const net = String(anyV.net ?? '');
+					const nv = normalizeViaObj(v);
+					const net = nv.net;
 					if (!managed.has(net)) continue;
-					const x = Number(anyV.x ?? anyV.center?.x);
-					const y = Number(anyV.y ?? anyV.center?.y);
+					const x = nv.x;
+					const y = nv.y;
 					if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-					const k = `${net}|${x.toFixed(1)}|${y.toFixed(1)}`;
+					const k = `${net}|${x!.toFixed(1)}|${y!.toFixed(1)}`;
 					const remain = want.get(k) ?? 0;
 					const used = seen.get(k) ?? 0;
-					const id = anyV.primitiveId;
+					const id = nv.primitiveId;
 					if (!remain || used >= remain) { if (id) del.push(id); }
 					else seen.set(k, used + 1);
 				}
@@ -2327,8 +2441,8 @@ export class TopologicalRouter {
 				const lines = (await eda.pcb_PrimitiveLine.getAll()) ?? [];
 				const arcs = (await eda.pcb_PrimitiveArc.getAll()) ?? [];
 				const count = new Map<string, number>();
-				for (const l of lines as any[]) { if (managed.has(l.net)) count.set(l.net, (count.get(l.net) ?? 0) + 1); }
-				for (const a of arcs as any[]) { if (managed.has(a.net)) count.set(a.net, (count.get(a.net) ?? 0) + 1); }
+				for (const l of lines as any[]) { const n = canvasObjNet(l); if (managed.has(n)) count.set(n, (count.get(n) ?? 0) + 1); }
+				for (const a of arcs as any[]) { const n = canvasObjNet(a); if (managed.has(n)) count.set(n, (count.get(n) ?? 0) + 1); }
 				const rewrite: string[] = [];
 				for (const name of managed) {
 					if (rewritten.has(name)) continue;
@@ -2374,9 +2488,9 @@ export class TopologicalRouter {
 			try {
 				const items = await (eda as any)[cls].getAll();
 				const ids = (items ?? [])
-					.filter((o: any) => nets.has(String(o?.net ?? '')))
-					.map((o: any) => o?.primitiveId)
-					.filter((id: any): id is string => typeof id === 'string' && !!id);
+					.map((o: any) => ({ o, net: canvasObjNet(o), id: primitiveIdOf(o) }))
+					.filter((e: any) => e.id && nets.has(e.net))
+					.map((e: any) => e.id);
 				if (ids.length) {
 					await (eda as any)[cls].delete(ids);
 					removed += ids.length;
@@ -2390,34 +2504,26 @@ export class TopologicalRouter {
 		let removed = 0;
 		for (let round = 0; round < 2; round++) {
 			let batch = 0;
+			const idsOfNet = (list: any[] | null | undefined): string[] => (list ?? [])
+				.map((it: any) => ({ net: canvasObjNet(it), id: primitiveIdOf(it) }))
+				.filter((e: any) => e.id && e.net === name)
+				.map((e: any) => e.id);
 			try {
-				const lines = await eda.pcb_PrimitiveLine.getAll();
-				const ids = lines
-					.filter((l: any) => l.net === name)
-					.map((l: any) => l.primitiveId)
-					.filter((id: any): id is string => typeof id === 'string' && !!id);
+				const ids = idsOfNet(await eda.pcb_PrimitiveLine.getAll());
 				if (ids.length) {
 					await eda.pcb_PrimitiveLine.delete(ids);
 					batch += ids.length;
 				}
 			} catch { /* ignore */ }
 			try {
-				const arcs = await eda.pcb_PrimitiveArc.getAll();
-				const ids = arcs
-					.filter((l: any) => l.net === name)
-					.map((l: any) => l.primitiveId)
-					.filter((id: any): id is string => typeof id === 'string' && !!id);
+				const ids = idsOfNet(await eda.pcb_PrimitiveArc.getAll());
 				if (ids.length) {
 					await eda.pcb_PrimitiveArc.delete(ids);
 					batch += ids.length;
 				}
 			} catch { /* ignore */ }
 			try {
-				const vias = await eda.pcb_PrimitiveVia.getAll();
-				const ids = vias
-					.filter((l: any) => l.net === name)
-					.map((l: any) => l.primitiveId)
-					.filter((id: any): id is string => typeof id === 'string' && !!id);
+				const ids = idsOfNet(await eda.pcb_PrimitiveVia.getAll());
 				if (ids.length) {
 					await eda.pcb_PrimitiveVia.delete(ids);
 					batch += ids.length;
@@ -2599,7 +2705,10 @@ export class TopologicalRouter {
 		this.netGeom.set(name, { segments: written, vias: rec.vias.length });
 		this.netWrittenSig.set(name, this.netSig(prims, vias));
 		if (rec.lines.length || rec.arcs.length || rec.vias.length) this.touchedNets.add(name);
-		if (missed) this.onLog?.(`写入 ${name}: ${missed} 个图元创建失败（重试后仍缺，交画布核对重写）`, 'warn');
+		if (missed) {
+			this.needsCanvasAudit = true;
+			this.onLog?.(`写入 ${name}: ${missed} 个图元创建失败（重试后仍缺，交画布核对重写）`, 'warn');
+		}
 		this.emitStats();
 	}
 
