@@ -58,7 +58,7 @@
 	.app {
 		width: 100%; max-width: 100%; height: 100%; overflow: hidden;
 		display: grid; grid-template-columns: minmax(0, 1fr);
-		grid-template-rows: auto auto auto auto minmax(0, 1fr) auto;
+		grid-template-rows: auto auto auto auto minmax(72px, 1fr) auto;
 		gap: 6px; padding: 8px 10px 8px;
 	}
 
@@ -205,7 +205,7 @@
 		border: 1px solid rgba(148, 163, 184, 0.16);
 		box-shadow: var(--shadow);
 		overflow-x: hidden; overflow-y: auto;
-		min-width: 0; max-width: 100%; min-height: 72px;
+		min-width: 0; max-width: 100%; min-height: 0;
 		padding: 8px 10px;
 		font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SFMono-Regular", monospace;
 		font-size: 11px; line-height: 1.55;
@@ -224,8 +224,12 @@
 	.empty { color: #475569; font-style: italic; }
 
 	/* ── 底部 ── */
-	footer { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; max-width: 100%; }
-	.spacer { flex: 1; }
+	/* 底部按钮固定位置：不换行、固定宽度（文案变化如「正在停止...」不推动其它按钮），
+	   停止按钮隐藏时右侧按钮仍靠右固定不动。 */
+	footer { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; min-width: 0; max-width: 100%; flex: none; }
+	.spacer { flex: 1 1 auto; min-width: 0; }
+	#stopBtn { width: 82px; overflow: hidden; text-overflow: ellipsis; }
+	#settingsBtn, #rerunBtn, #closeBtn { width: 50px; }
 	button {
 		flex: none; white-space: nowrap;
 		font-family: inherit; font-size: 11.5px; font-weight: 400;
