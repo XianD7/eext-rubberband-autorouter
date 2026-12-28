@@ -104,7 +104,7 @@ const VIA_MIN_GAIN = 1;
 const VIA_PLACE_EXTRA = 1.5;
 
 /** isStatic：锚点来自本网静态铜（baseWorld 里的同网铺铜/填充/走线骨架），整网重布无法保证保住它 */
-interface PadAnchor { shape: Shape; need: number; isStatic?: boolean }
+interface PadAnchor { group: string; shape: Shape; need: number; isStatic?: boolean }
 
 interface JobRun {
 	id: number;
@@ -308,6 +308,16 @@ export async function runTightenJob(
 		}
 	};
 
+	// 挪孔只解除旧孔位的约束。相同位置和半径的焊盘也必须保留，按组区分。
+	const preservesContacts = (r: JobRun, prims: RenderedPrim[], movingVia: string | null): boolean => {
+		for (const j of r.junctions) if (locateOnChain(prims, j.x, j.y).d > 0.01) return false;
+		for (const an of r.anchors) {
+			if (an.group === movingVia) continue;
+			if (chainShapeMin(prims, an.shape) > an.need + 1e-6) return false;
+		}
+		return true;
+	};
+
 	/** 采纳检查：校验 + 连通 + 长度 + 尖角 */
 	const acceptable = (r: JobRun, env: RunEnv, prims: RenderedPrim[], minGain: number): boolean => {
 		if (!prims.length) return false;
@@ -324,8 +334,7 @@ export async function runTightenJob(
 			? newLen < curLen - minGain
 			: newLen < curLen - 0.01 || ns.sharp < cs.sharp || ns.kinks < cs.kinks;
 		if (!improved) return false;
-		for (const j of r.junctions) if (locateOnChain(prims, j.x, j.y).d > 0.01) return false;
-		for (const an of r.anchors) if (chainShapeMin(prims, an.shape) > an.need + 1e-6) return false;
+		if (!preservesContacts(r, prims, null)) return false;
 		return validatePrims(env, prims).ok;
 	};
 
@@ -520,6 +529,7 @@ export async function runTightenJob(
 			};
 			if (endVia(side1.other) || endVia(side2.other)) continue;
 
+			const viaGroup = `via:${vi}`;
 			const oldX = v.x, oldY = v.y;
 			const o1 = side1.other, o2 = side2.other;
 			const baseline = chainLength(side1.r.cur) + chainLength(side2.r.cur);
@@ -570,6 +580,7 @@ export async function runTightenJob(
 				if (!tight || !tight.length) return null;
 				const ts = primStart(tight[0]), te = primEnd(tight[tight.length - 1]);
 				if (Math.hypot(ts.x - start.x, ts.y - start.y) > 0.01 || Math.hypot(te.x - end.x, te.y - end.y) > 0.01) return null;
+				if (!preservesContacts(r, tight, viaGroup)) return null;
 				return tight;
 			};
 			let best: { at: Pt; p1: RenderedPrim[]; p2: RenderedPrim[]; len: number } | null = null;
@@ -588,12 +599,12 @@ export async function runTightenJob(
 			// 采纳：先更新过孔（世界/WASM/引擎世界），再改两条 run 的端点与路径
 			const nv = { ...v, x: best.at.x, y: best.at.y };
 			const oldViaGroup = `via:${net}:${oldX},${oldY}`;
-			world.removeGroup(`via:${vi}`);
+			world.removeGroup(viaGroup);
 			world.add({
-				group: `via:${vi}`, net: net || undefined, layer: undefined,
+				group: viaGroup, net: net || undefined, layer: undefined,
 				kind: 'via', R0: drc.trackToPadMil, shape: { t: 'disc', x: nv.x, y: nv.y, rho: Math.max(0, nv.dia / 2) },
 			});
-			try { wasmCore.replaceGroup(`via:${vi}`, world.groupItems(`via:${vi}`)); } catch (err) {
+			try { wasmCore.replaceGroup(viaGroup, world.groupItems(viaGroup)); } catch (err) {
 				console.warn('[RRouter] [tighten] WASM 过孔组同步异常:', err);
 			}
 			v.x = nv.x; v.y = nv.y;
@@ -604,17 +615,13 @@ export async function runTightenJob(
 				} catch { /* 引擎世界只影响候选质量 */ }
 			}
 			emit({ type: 'viaMove', net, oldX, oldY, x: nv.x, y: nv.y, dia: nv.dia, hole: v.hole });
-			const oldShape: Shape = { t: 'disc', x: oldX, y: oldY, rho: Math.max(0, v.dia / 2) };
 			const newShape: Shape = { t: 'disc', x: nv.x, y: nv.y, rho: Math.max(0, v.dia / 2) };
 			for (const side of [{ ...side1, prims: best.p1 }, { ...side2, prims: best.p2 }]) {
 				const r = side.r;
 				if (side.viaAtStart) r.a = { x: nv.x, y: nv.y }; else r.b = { x: nv.x, y: nv.y };
-				r.anchors = r.anchors.filter(an => !(
-					an.shape.t === 'disc' && Math.abs(an.shape.x - oldX) < 0.05 && Math.abs(an.shape.y - oldY) < 0.05 &&
-					Math.abs(an.shape.rho - Math.max(0, v.dia / 2)) < 0.05
-				));
+				r.anchors = r.anchors.filter(an => an.group !== viaGroup);
 				const dmin = chainShapeMin(side.prims, newShape);
-				r.anchors.push({ shape: newShape, need: dmin >= 0 ? dmin : Math.max(dmin, -r.width / 2) });
+				r.anchors.push({ group: viaGroup, shape: newShape, need: dmin >= 0 ? dmin : Math.max(dmin, -r.width / 2) });
 				adoptPrims(r, side.prims);
 				r.kind = 'solve';
 				markAround(r, side.prims, viaDirty);
@@ -920,7 +927,7 @@ function computeFixed(
 		// 连通锚点：新走线中心线到铜皮的有符号距离必须 ≤ need。原走线穿过铜皮（dmin < 0）时，
 		// 中心线须保持至少 w/2 的深度（整个线宽都压在铜上，真正的搭接）；原来更浅者不得比原来更浅。
 		// 原来只擦着边（dmin ≥ 0）：不得比原来更远。圆角切点（tighten-core filletLL/LA 的 padNeed）用同一口径。
-		r.anchors.push({ shape: it.shape, need: dmin >= 0 ? dmin : Math.max(dmin, -w / 2) });
+		r.anchors.push({ group: it.group, shape: it.shape, need: dmin >= 0 ? dmin : Math.max(dmin, -w / 2) });
 		if (shapeDist(it.shape, r.a.x, r.a.y) < touch || shapeDist(it.shape, r.b.x, r.b.y) < touch) return;
 		const c = shapeCenter(it.shape);
 		let p = pointOnChain(c.x, c.y);
@@ -945,7 +952,7 @@ function computeFixed(
 		if (it.layer !== undefined && it.layer !== r.layer) return;
 		const dmin = chainShapeMin(r.orig, it.shape);
 		if (dmin >= it.R0 - minRule + w / 2 - 0.05) return;
-		r.anchors.push({ shape: it.shape, need: dmin + 0.01, isStatic: true });
+		r.anchors.push({ group: it.group, shape: it.shape, need: dmin + 0.01, isStatic: true });
 		if (shapeDist(it.shape, r.a.x, r.a.y) <= dmin + 0.01 || shapeDist(it.shape, r.b.x, r.b.y) <= dmin + 0.01) return;
 		let p = r.a, best = Infinity;
 		for (const q of sampleChain(r.orig, 0.25)) {

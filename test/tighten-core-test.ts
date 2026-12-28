@@ -711,6 +711,40 @@ describe('可选阶段 2 / 整网重布（传入 PlanningEngine）：改拓扑�
 	}
 });
 
+describe('移动过孔时保留两侧走线的中途连接', async () => {
+	const net = 'A';
+	const solve = async (contact: 'pad' | 'branch' | 'viaPad' | 'none') => {
+		const padShapes: Record<string, PadShape> = {};
+		const allPads = [
+			pad(net, 0, 0, ['RECT', 20, 20], padShapes),
+			pad(net, 300, 0, ['RECT', 20, 20], padShapes, { layer: 2 }),
+		];
+		const runs = [
+			mkRun(0, net, [L(net, 0, 0, 150, 150)]),
+			mkRun(1, net, [L(net, 150, 150, 300, 0, 2)]),
+		];
+		if (contact === 'pad') allPads.push(pad(net, 75, 75, ['RECT', 20, 20], padShapes));
+		if (contact === 'viaPad') allPads.push(pad(net, 150, 150, ['ELLIPSE', 24, 24], padShapes));
+		if (contact === 'branch') runs.push(mkRun(2, net, [L(net, 225, 75, 225, 140, 2)]));
+		const events: TightenJobEvent[] = [];
+		const vias = [{ net, x: 150, y: 150, dia: 24, hole: 12 }];
+		await runTightenJob({ type: 'tighten', drc, allPads, padShapes, baseWorld: [], vias, runs },
+			m => events.push(m), () => false, new PlanningEngine());
+		const final = runs.map(r => r.prims);
+		for (const u of runUpdates(events)) if (u.prims) final[u.id] = u.prims;
+		return { final, move: events.find(e => e.type === 'viaMove') };
+	};
+
+	const withPad = await solve('pad');
+	assert(samples(withPad.final[0]).some(p => Math.abs(p.x - 75) < 10 && Math.abs(p.y - 75) < 10), '顶层线仍经过中途焊盘');
+	const withBranch = await solve('branch');
+	assert(samples(withBranch.final[1]).some(p => Math.hypot(p.x - 225, p.y - 75) < 0.1), '底层线仍经过 T 接点');
+	const viaPad = await solve('viaPad');
+	assert(samples(viaPad.final[0]).some(p => Math.hypot(p.x - 150, p.y - 150) < 12), '同心等径焊盘不随过孔一起解除约束');
+	const free = await solve('none');
+	assert(!!free.move && len(free.final[0]) + len(free.final[1]) < 2 * Math.hypot(150, 150), '无中途连接时仍能挪孔缩短走线');
+});
+
 describe('精确距离：步进器 vs 稠密采样（弧对矩形/胶囊/弧）', () => {
 	let worst = 0;
 	let seed = 7;
